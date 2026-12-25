@@ -56,12 +56,18 @@ export class Table3D {
     face.translate(0, THICK / 2 + 0.0015, 0);
     this.bodyMat = new T.MeshPhysicalMaterial({ clearcoat: 0.35, clearcoatRoughness: 0.35 });
     this.faces = TILES.map(() => new T.MeshPhysicalMaterial({ clearcoat: 0.35, clearcoatRoughness: 0.35 }));
+    // Yellow tab above a hand tile that can be played.
+    const tab = new T.RoundedBoxGeometry(0.15, 0.06, 0.66, 2, 0.028);
+    const sun = new T.MeshBasicMaterial({ color: '#ffc21a', toneMapped: false });
     this.tiles = TILES.map((_, i) => {
       const g = new T.Group();
       const b = new T.Mesh(body, this.bodyMat), f = new T.Mesh(face, this.faces[i]);
       b.castShadow = b.receiveShadow = f.receiveShadow = true;
-      g.add(b, f);
-      Object.assign(g.userData, { tile: i, zone: 'yard', move: null });
+      const mark = new T.Mesh(tab, sun);
+      mark.position.set(-1.17, THICK / 2 - 0.05, 0);
+      mark.visible = false;
+      g.add(b, f, mark);
+      Object.assign(g.userData, { tile: i, mark, move: null });
       g.position.set(0, -5, 0);
       this.scene.add(g);
       return g;
@@ -161,8 +167,8 @@ export class Table3D {
   arrange(instant = false, opts = {}) {
     const jobs = [];
     const go = (tile, target, o = {}) => jobs.push(this.#move(tile, target, { instant, ...opts, ...o }));
+    this.#placeHand(go); // first: its height can change the room left for the chain
     this.#placeChain(go);
-    this.#placeHand(go);
     this.#placeRacks(go);
     this.#placeYard(go);
     return Promise.all(jobs);
@@ -211,7 +217,14 @@ export class Table3D {
   }
 
   #placeHand(go) {
-    for (const h of this.#handSpots()) {
+    const spots = this.#handSpots();
+    // How far the hand reaches up from the bottom of the window, so controls can stay clear of it.
+    if (spots.length) {
+      const reach = Math.max(...spots.map((h) =>
+        innerHeight - this.toScreen(h.p.clone().addScaledVector(h.down, -1.3 * h.s)).y));
+      if (Math.abs(reach - (this.reach ?? 0)) > 2) this.on.reach?.((this.reach = reach));
+    }
+    for (const h of spots) {
       const live = this.playable.has(h.tile), hot = this.hot === h.tile || this.picked === h.tile;
       const p = h.p.clone().addScaledVector(h.down, hot ? -0.42 * h.s : live ? -0.13 * h.s : 0.04);
       if (hot) p.addScaledVector(h.out, 0.35);
@@ -354,6 +367,7 @@ export class Table3D {
     this.#placeHand((t, target, o) => this.#move(t, target, o));
     this.quick = false;
     this.showGhosts(tile);
+    if (this.playable.get(tile)?.length > 1) this.on.choose?.();
   }
 
   showGhosts(tile) {
@@ -470,6 +484,7 @@ export class Table3D {
 
   #frame(now, dt) {
     for (const m of this.tiles) {
+      m.userData.mark.visible = this.drag !== m.userData.tile && this.playable.has(m.userData.tile);
       const k = m.userData.move;
       if (!k) continue;
       k.t += dt;

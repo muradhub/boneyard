@@ -49,6 +49,7 @@
 <div id="hud" hidden>
   <div id="seats"></div>
   <p id="prompt" role="status"></p>
+  <div id="log" class="sr" role="log" aria-label="Moves"></div>
   <div id="keys" role="group" aria-label="Your playable tiles"></div>
   <nav id="tools" aria-label="Game">
     <button type="button" id="btn-hint" title="Hint (H)"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3Z"/></svg><span>Hint</span></button>
@@ -89,8 +90,8 @@
   </form>
 </dialog>
 
-<section id="result" hidden aria-live="polite">
-  <h2></h2>
+<section id="result" hidden role="dialog" aria-labelledby="result-title">
+  <h2 id="result-title"></h2>
   <p class="why"></p>
   <ol class="scores"></ol>
   <p class="note agree"></p>

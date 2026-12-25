@@ -1,7 +1,7 @@
 // Runs matches: turns, AI calls, plates, results. Rules live in engine.js, visuals in table3d.js.
-import { Round, shuffledDeck } from './engine.js';
+import { Round, shuffledDeck, endsSum } from './engine.js';
 import { legalMask } from './encoder.js';
-import { TILES, TEAMS, SEATS } from './tiles.js';
+import { TILES, TEAMS, SEATS, FIVES } from './tiles.js';
 import { Table3D } from './table3d.js';
 import { setSound, sound } from './sound.js';
 import { club } from './players.js';
@@ -39,6 +39,11 @@ try {
   throw e;
 }
 table.on.sound = (n) => match?.live && sound(n);
+table.on.reach = (px) => {
+  document.body.style.setProperty('--hand', `${Math.round(px)}px`);
+  frameTable();
+};
+table.on.choose = () => prompt('Which end? Pick a yellow space.', 2600);
 
 // ------------------------------------------------------------------ AI
 const worker = new Worker(new URL('./ai-worker.js', import.meta.url), { type: 'module' });
@@ -105,6 +110,25 @@ function say(m, s, text) {
   el.classList.add('on');
   clearTimeout(el.timer);
   el.timer = setTimeout(() => el.classList.remove('on'), 1500 / table.speed + 400);
+}
+/** What happened at the table, in words, for screen readers. Uses public information only. */
+function narrate(m, e) {
+  const who = PEOPLE[e.seat], you = e.seat === 0, { round } = m;
+  const ends = `Open ends ${round.ends.join(' and ')}.`;
+  let text;
+  if (e.type === 'play') {
+    text = round.nPlayed === 1 ? `${who} led ${face(e.tile)}.`
+      : `${who} played ${face(e.tile)} on the ${e.side ? 'right' : 'left'} end. ${ends}`;
+  } else if (e.type === 'draw') {
+    text = you ? `You drew ${e.tiles.map(face).join(', ')}.`
+      : `${who} drew ${e.tiles.length} ${e.tiles.length === 1 ? 'tile' : 'tiles'}.`;
+  } else if (e.type === 'pass') text = `${who} knocked.`;
+  else if (e.type === 'score') text = `${who} scored ${e.points}.`;
+  else return;
+  const log = $('#log'), line = document.createElement('p');
+  line.textContent = text;
+  log.append(line);
+  while (log.childElementCount > 8) log.firstElementChild.remove();
 }
 function prompt(text, ms = 0) {
   const el = $('#prompt');
@@ -206,7 +230,9 @@ function yourMove(m) {
   const { round } = m, view = round.view();
   const options = new Map(round.hands[0].map((t) => [t, round.sides(t)]).filter(([, s]) => s.length));
   table.allow(options);
-  if (round.nPlayed) prompt('Your turn', 1200);
+  if (m.variant === FIVES && round.nPlayed) {
+    prompt(`Your turn. Ends add up to ${endsSum(view.ends, view.endDouble, round.nPlayed)}.`, 2600);
+  } else if (round.nPlayed) prompt('Your turn', 1200);
   $('#btn-hint').disabled = false;
   const several = legalMask(view).reduce((a, b) => a + b, 0) > 1;
   const advice = several ? ask(view, 'shark') : null;
@@ -214,6 +240,8 @@ function yourMove(m) {
     const play = (tile, side) => {
       if (over(m) || !options.get(tile)?.includes(side)) return;
       table.on.play = table.on.refused = m.hint = null;
+      // Keyboard players get focus back on their next turn.
+      m.keyboard = $('#keys').contains(document.activeElement);
       $('#keys').innerHTML = '';
       $('#btn-hint').disabled = true;
       prompt('');
@@ -244,11 +272,13 @@ function yourMove(m) {
       b.onclick = () => play(t, s);
       $('#keys').append(b);
     }
+    if (m.keyboard) $('#keys button')?.focus({ preventScroll: true });
   });
 }
 
 async function show(m, events) {
   for (const e of events) {
+    if (m.live) narrate(m, e);
     const rack = e.seat === 0 ? null : e.seat - 1;
     if (e.type === 'play') await table.play(e.tile, e.side, rack);
     else if (e.type === 'score') {
@@ -323,11 +353,17 @@ function frameTable() {
   const menu = document.body.dataset.screen === 'menu', tall = innerWidth / innerHeight < 0.85;
   table.shift = menu && !tall ? 0.36 : 0;
   if (menu) table.region = tall ? { x0: -0.9, x1: 0.9, y0: 0.42, y1: 0.66 } : { x0: -0.16, x1: 0.84, y0: -0.34, y1: 0.56 };
-  else if (tall) table.region = { x0: -0.9, x1: 0.9, y0: -0.34, y1: 0.58 };
+  else if (tall) {
+    // A hand of two or more rows pushes the controls, and so the chain, further up.
+    const y0 = Math.max(-0.34, -1 + (2 * ((table.reach ?? 0) + 64)) / innerHeight);
+    table.region = { x0: -0.9, x1: 0.9, y0, y1: 0.58 };
+  }
   else table.region = { x0: -0.7, x1: readOpen ? 0.54 : 0.7, y0: -0.4, y1: 0.58 };
 }
 function openMenu() {
   match?.close?.();
+  $('#log').innerHTML = '';
+  $('#menu').scrollTop = 0;
   document.body.dataset.screen = 'menu';
   $('#hud').hidden = true;
   $('#result').hidden = true;
@@ -391,6 +427,10 @@ addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || $('#settings').open || !match?.live) return;
   if (e.key === 'h') match.hint?.();
   if (e.key === 'r') $('#btn-read').click();
+  if (e.key === 'Escape') {
+    document.activeElement?.blur();
+    table.pick(null);
+  }
 });
 
 applySettings();
