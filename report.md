@@ -263,3 +263,41 @@ The earlier measurements had missed the cause twice over: they ran without a vis
 
 **Music.** Slow seventh chords on a soft electric piano over a pad, sometimes a few notes of a tune, no beat. It is composed as it plays, half a minute at a time, so it never loops and needs no audio files. It stays in C major, the key of the game's chimes. As played it sits about 30 dB below full scale and varies by about 1 dB, with no clicks. Composing half a minute takes about a second on a background thread. On, Quiet and Off are in the settings, M switches it, and it pauses in a hidden tab. Whether it is pleasant was judged from measurements only; nobody has reviewed it by ear yet.
 
+## The final run
+
+One run with every accepted change: 400 million decisions, 88 minutes of training on a free Colab T4, in two sittings.
+Scores are average utility per round over all 12 modes, as in wave 3.
+
+**Was the long run worth it?** The score against the club player looked flat for most of it, so stopping early was
+considered. Direct matches between checkpoints, 4,096 duplicate deals per mode, are more sensitive:
+
+| Match | Result | Reading |
+|---|---|---|
+| 115M against the earlier 20M network | +0.024 ± 0.003 (1,024 deals) | Clear gain |
+| 189M against 115M | +0.007 ± 0.0016 | Small but real gain |
+| 273M against 189M | +0.0005 ± 0.0015 | Nothing measurable |
+| 400M against 115M | +0.015 ± 0.0015, ahead in all 12 modes | About half the total gain came late, as the learning rate fell |
+
+**How strong is it?** The same network with and without looking ahead 32 imagined deals per move:
+
+| Opponent | Network alone | With lookahead |
+|---|---|---|
+| Club player | +0.126 ± 0.002, ahead in 12 of 12 modes | +0.147 ± 0.003, ahead in 12 of 12 |
+| Expert: rules, memory and 32 imagined deals per move | +0.038 ± 0.003, clearly ahead in 11 of 12, level in 4-player Block | +0.065 ± 0.003, clearly ahead in 12 of 12 |
+| The network alone | | +0.032 ± 0.002, clearly ahead in 11 of 12, level in 1v1 Block |
+
+**Master in the browser** against the plain network, with its real limit of 1.2 seconds a move, duplicate deals:
+
+| Table | Deals | Points per deal | Won / lost |
+|---|---|---|---|
+| 1v1 | 240 | +2.3 ± 0.6 | 59 / 26 |
+| 4 players | 120 | +1.4 ± 0.9 | 16 / 8 |
+| 2v2 | 120 | +1.4 ± 0.9 | 19 / 14 |
+
+So Master is a real step up in 1v1. At the other two tables it is ahead, but not by enough to be sure from this sample.
+Wave 2 found that 600 imagined deals were no better than 48. That was with an earlier network and was not tested again.
+
+**Checks on the shipped file:** the browser and Python picked the same move in 376 of 376 recorded positions with a
+choice, all 45 tests pass, and the hashes of the two guard tests are unchanged.
+
+**Not measured:** play against people.
