@@ -30,12 +30,12 @@ class Config:
     total_steps: int = 200_000_000
     hidden: int = 384
     blocks: int = 3
-    lr: float = 5e-4
-    lr_final: float = 5e-5
+    lr: float = 2e-3
+    lr_final: float = 2e-4
     epochs: int = 3
-    minibatch: int = 16384
+    minibatch: int = 4096
     gamma: float = 1.0
-    lam: float = 0.95
+    lam: float = 0.7
     clip: float = 0.2
     ent: float = 0.02
     ent_final: float = 0.003

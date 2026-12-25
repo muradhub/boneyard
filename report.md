@@ -89,6 +89,22 @@ Scores are average utility per round over all 12 modes against the rule-based cl
 | 1 | Leave forced moves out of the policy update | 41% of decisions have a single legal move. They teach the policy nothing, but their results shifted and scaled the signal of every real choice. At 6M decisions +0.005 and +0.009 (two seeds); at 20M, a fresh seed, 0.042 to 0.058 (+0.016) and +0.012 head to head, ahead in 11 of 12 modes | Accept | Same sign on all three seeds, and larger in the longer run. The tile-reading loss got slightly worse (0.993 to 1.009), which the agent reported itself. Only one seed at 20M, so the size of the gain is uncertain |
 | 2 | Early bonus for moves that score, shed pips and keep suits | +0.002 and +0.005 at 6M, faster loss of exploration | Reject | Within noise, and it teaches human rules of thumb the AI should find or beat by itself |
 
+### sonnet-b (Claude Sonnet 5.6): PPO settings
+
+23 variants in three sweeps of 6M decisions with two seeds each, then a confirmation at 20M decisions with an unused seed on top of astra's change. Head-to-head numbers are against each sweep's own reference.
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Shorter credit assignment, λ 0.95 to 0.7 | The value network explains only about 0.3 of the results, the rest is luck of the deal, so long traces are mostly noise. 0.85 beat 0.95 by +0.014, 0.7 beat 0.85 by +0.024, on both seeds each time | Accept | The largest single gain from settings |
+| 2 | Minibatch 16,384 to 4,096 | Updates used a tenth of the allowed policy change. +0.027, both seeds. 2,048 added nothing | Accept | |
+| 3 | Learning rate 5e-4 to 2e-3 | +0.014 over 1e-3 at 6M, level with it at 20M, better tile reading (0.993 against 1.003) | Accept | |
+| | *All three together at 20M* | *0.051 to 0.086 against club, +0.035 head to head* | | *About 6M to 7M decisions now reach what took 20M* |
+| 4 | Six epochs instead of three | +0.011 with the old settings, -0.019 with the new ones, and nearly twice the cost | Reject | A good example of why combinations need testing |
+| 5 | Horizon 16 or 128, entropy 0.01 or 0.05, clip 0.3 | All within seed noise or worse | Reject | |
+| 6 | Value loss weight 1.0 | +0.004 to +0.006 | Reject | Too small to separate from noise |
+
+The agent's long sleeps inside the shared Colab kernel blocked the others for a while. It said so in its report and stopped when told.
+
 ## Wave 4: finish
 
 ### sonnet-c (Claude Sonnet 5.6): second visual and phone pass
