@@ -45,3 +45,15 @@ require bit-identical inputs and moves; agents were not allowed to edit them and
 | 5 | Focus returns to your moves, Escape clears a picked tile | Keyboard players had to tab back every turn | Accept | |
 | 6 | "Which end? Pick a yellow space", and the open total in Fives | Two-ended choices were unclear | Accept | |
 | 7 | Layout fixes for phones held sideways | Top of the menu was unreachable | Accept | |
+
+## Wave 2: speed
+
+### sol-b (GPT-6.2 Sol, medium): training throughput on the Colab T4
+
+Profile of one iteration first: PPO update 70.6%, engine 15.9%, views and encoding 4.3%, policy 4.0%, value 3.4%, advantages 1.1%.
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Half precision (fp16) in the update | 90k to 128k decisions/s (+39 to 42%). At equal steps, two seeds: +0.004 and -0.009 against full precision. The agent asked for a longer run because of the second seed | Accept | The two seeds disagree in sign and average -0.003, while 40% more decisions in the same time is worth about +0.01 on the baseline curve. Later runs all use it |
+| 2 | Fused Adam | -0.2 to +2.5% speed | Reject | Within run-to-run variation, as the agent concluded |
+| 3 | Grouped weight averaging | -1.4 to +1.2% speed, identical results | Reject | Same |
