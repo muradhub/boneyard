@@ -113,3 +113,13 @@ def test_search_reuses_yard_order_for_each_move(monkeypatch):
     )
     assert len(decks) == 7 * 3
     assert all(torch.equal(deck, decks[i % 3]) for i, deck in enumerate(decks))
+
+
+def test_expert_ignores_hidden_tiles():
+    from domino.search import expert_bot
+    from tests.test_no_leak import play_some, shuffle_hidden
+
+    env, expert = play_some(48, 3, 6), expert_bot(4)
+    before = expert(env.view(), torch.Generator().manual_seed(1))
+    shuffle_hidden(env, 2)
+    assert torch.equal(before, expert(env.view(), torch.Generator().manual_seed(1)))

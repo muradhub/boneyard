@@ -7,7 +7,7 @@ and draw, then plays each candidate move out with the policy and averages the re
 import torch
 import torch.nn.functional as F
 
-from .bots import net_policy
+from .bots import club_bot, net_policy
 from .env import DominoEnv, View
 from .model import masked_logits
 from .obs import encode, unseen_tiles
@@ -80,14 +80,28 @@ def world_env(v: View, owner, deck, gen) -> DominoEnv:
     return env
 
 
-@torch.no_grad()
 def search_policy(net, worlds=32, prior=0.15, greedy_rollouts=False, chunk=65536):
-    """Policy improvement by playouts. `prior` keeps a pull towards the network's choice."""
-    play = net_policy(net, greedy=greedy_rollouts)
+    """The network plus lookahead. `prior` keeps a pull towards the network's own choice."""
+    return _lookahead(lambda v: net(encode(v)), net_policy(net, greedy_rollouts), worlds, prior, chunk)
+
+
+def expert_bot(worlds=32, chunk=65536):
+    """The toughest rival without learning: remembers every pass and draw, imagines deals
+    that fit them, and plays each candidate move out with club-level play on all sides."""
+
+    def guess(v):
+        B, d = v.hand.shape[0], v.hand.device
+        return torch.zeros(B, 56, device=d), torch.zeros(B, NUM_TILES, MAX_SEATS, device=d)
+
+    return _lookahead(guess, club_bot, worlds, 0.0, chunk)
+
+
+def _lookahead(guess, play, worlds, prior, chunk):
+    """guess(view) -> (move logits, tile reading); play(view, gen) -> action in playouts."""
 
     @torch.no_grad()
     def act(v: View, gen=None):
-        logits, read = net(encode(v))
+        logits, read = guess(v)
         logits = masked_logits(logits, v.legal)
         logp = F.log_softmax(logits, -1)
         best = logits.argmax(-1)

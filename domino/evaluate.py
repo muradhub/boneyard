@@ -121,14 +121,19 @@ def load_policy(path, device="cpu"):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("checkpoint")
-    ap.add_argument("--rival", default="club", help="random, greedy, club or a checkpoint path")
+    ap.add_argument("--rival", default="club", help="random, greedy, club, expert or a checkpoint path")
+    ap.add_argument("--worlds", type=int, default=0, help="lookahead deals for the candidate (0 = network only)")
     ap.add_argument("--deals", type=int, default=2048)
     ap.add_argument("--matches", type=int, default=1024)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--json")
     a = ap.parse_args()
-    cand = net_policy(load_policy(a.checkpoint, a.device))
-    rival = BOTS[a.rival] if a.rival in BOTS else net_policy(load_policy(a.rival, a.device))
+    from .search import expert_bot, search_policy
+
+    net = load_policy(a.checkpoint, a.device)
+    cand = search_policy(net, a.worlds) if a.worlds else net_policy(net)
+    rivals = dict(BOTS, expert=expert_bot())
+    rival = rivals[a.rival] if a.rival in rivals else net_policy(load_policy(a.rival, a.device))
     rows = []
     for m in range(NUM_MODES):
         r = play_rounds(cand, rival, m, a.deals, a.device)
@@ -139,7 +144,7 @@ def main():
               f"±{r['match_win_se']:.1%}  (fair {r['fair']:.0%})", flush=True)
     if a.json:
         with open(a.json, "w") as f:
-            json.dump(dict(checkpoint=a.checkpoint, rival=a.rival, rows=rows), f, indent=1)
+            json.dump(dict(checkpoint=a.checkpoint, rival=a.rival, worlds=a.worlds, rows=rows), f, indent=1)
 
 
 if __name__ == "__main__":
