@@ -129,16 +129,19 @@ h1 {
   background: var(--plate);
   border-radius: 11px;
   box-shadow: 0 1px 0 var(--plate-line), 0 6px 18px rgb(20 35 35 / 0.14);
+  will-change: transform; /* a small layer of its own: a new score repaints this plate, not the window */
 }
 .seat .name { font-weight: 700; font-size: 17px; color: var(--c); }
 .seat .score { justify-self: end; font-size: 24px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
 .seat .left { font-size: 13.5px; color: var(--ink-soft); white-space: nowrap; }
 .seat .goal { justify-self: end; font-size: 13.5px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 .seat .track { grid-column: 1 / -1; height: 4px; margin-top: 7px; border-radius: 2px; background: var(--plate-line); overflow: hidden; }
-.seat .track i { display: block; height: 100%; width: 0; background: var(--c); border-radius: 2px; transition: width 0.6s cubic-bezier(0.2, 0.8, 0.2, 1); }
-/* Whoever is to move has their plate filled with their colour. */
-.seat { transition: background 0.2s, color 0.2s; }
-.seat[data-turn] { background: var(--c); box-shadow: 0 8px 22px rgb(20 35 35 / 0.28); }
+.seat .track i { display: block; height: 100%; background: var(--c); border-radius: 2px; transform: scaleX(0); transform-origin: left; transition: transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* Whoever is to move has their plate filled with their colour. Only opacity and transform are animated up here:
+   the browser would repaint anything else for every frame, just when a tile lands. */
+.seat::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--c); opacity: 0; transition: opacity 0.2s; }
+.seat[data-turn]::before { opacity: 1; }
+.seat[data-turn] { box-shadow: 0 8px 22px rgb(20 35 35 / 0.28); }
 .seat[data-turn] :is(.name, .score, .left, .goal) { color: var(--plate); }
 .seat[data-turn] .track { background: color-mix(in srgb, var(--plate) 35%, transparent); }
 .seat[data-turn] .track i { background: var(--plate); }

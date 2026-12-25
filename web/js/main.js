@@ -1,9 +1,10 @@
-// Runs matches: turns, AI calls, plates, results. Rules live in engine.js, visuals in table3d.js.
+// Runs matches: turns, AI calls, plates, results. Rules live in engine.js, visuals behind table.js.
 import { Round, shuffledDeck, endsSum } from './engine.js';
 import { legalMask } from './encoder.js';
 import { TILES, TEAMS, SEATS, FIVES } from './tiles.js';
-import { Table3D } from './table3d.js';
-import { setSound, sound } from './sound.js';
+import { Table } from './table.js';
+import { audio, setSound, sound } from './sound.js';
+import { setMusic } from './music.js';
 import { club } from './players.js';
 
 const $ = (s, root = document) => root.querySelector(s);
@@ -12,7 +13,7 @@ const face = (t) => TILES[t].join('-');
 const load = (k, d) => { try { return { ...d, ...JSON.parse(localStorage.getItem(k)) }; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
 
-const settings = load('boneyard.settings', { time: 'noon', tiles: 'ebony', pace: '1', sound: 'on', graphics: 'auto' });
+const settings = load('boneyard.settings', { time: 'noon', tiles: 'ebony', pace: '1', sound: 'on', music: 'on', graphics: 'auto' });
 const setup = load('boneyard.setup', { table: '0', variant: '0', level: 'shark', target: '100' });
 const record = load('boneyard.record', {});
 
@@ -31,18 +32,14 @@ const PEOPLE = ['You', 'Vera', 'Otto', 'Nilo'];
 const WHERE = { 2: ['you', 'top'], 3: ['you', 'left', 'right'], 4: ['you', 'left', 'top', 'right'] };
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-let table;
-try {
-  table = new Table3D($('#table'), { reducedMotion: calm });
-} catch (e) {
+// For the screenshot and timing scripts, which run on this computer. Never on the published page.
+const test = location.hostname === 'localhost' && new URLSearchParams(location.search);
+const table = new Table($('#table'), { calm, here: test && test.has('here') });
+table.on.failed = () => {
   document.body.insertAdjacentHTML('beforeend', '<p class="fatal">Boneyard draws its table with WebGL, which this browser has turned off.</p>');
-  throw e;
-}
-table.on.sound = (n) => match?.live && sound(n);
-table.on.reach = (px) => {
-  document.body.style.setProperty('--hand', `${Math.round(px)}px`);
-  frameTable();
 };
+table.on.sound = (n) => match?.live && sound(n);
+table.on.reach = (px) => document.body.style.setProperty('--hand', `${Math.round(px)}px`);
 table.on.choose = () => prompt('Which end? Pick a yellow space.', 2600);
 
 // ------------------------------------------------------------------ AI
@@ -99,7 +96,7 @@ function refresh(m) {
     const n = m.round.hands[s].length, pts = total(m, s);
     $('.score', el).textContent = pts;
     $('.left', el).textContent = `${n} ${n === 1 ? 'tile' : 'tiles'}${m.teams && s === 2 ? ', partner' : ''}`;
-    $('.track i', el).style.width = `${Math.min(100, (pts / m.target) * 100)}%`;
+    $('.track i', el).style.transform = `scaleX(${Math.min(1, pts / m.target)})`;
     el.toggleAttribute('data-turn', !m.round.over && m.round.cur === s);
   });
 }
@@ -176,6 +173,9 @@ async function runMatch(options) {
     if (m.live && !m.plates) seatPlates(m);
     refresh(m);
     showReadIfLive(m);
+    // Let the browser paint the plates and buttons first: the graphics chip does one thing at a time.
+    if (m.live) await wait(160);
+    if (over(m)) return;
     await table.deal({
       hand: round.hands[0], yard: round.yard,
       racks: round.hands.slice(1).map((tiles, i) => ({ tiles, where: m.where[i + 1] })),
@@ -359,28 +359,13 @@ function result(m, finished) {
 }
 
 // ------------------------------------------------------------------ screens
-/** Tells the table which part of the window is free for the chain (-1..1 on both axes). */
+/** Tells the table what covers part of it. */
 function frameTable() {
-  const menu = document.body.dataset.screen === 'menu', tall = innerWidth / innerHeight < 0.85;
-  table.shift = menu && !tall ? 0.36 : 0;
-  // The result card docks beside the table (a sheet below it on phones) so the finished chain stays in view.
-  const card = $('#result'), open = !menu && !card.hidden;
-  table.docked = open && !tall;
-  table.sheet = open && tall ? card.offsetHeight : 0;
-  if (menu) table.region = tall ? { x0: -0.9, x1: 0.9, y0: 0.42, y1: 0.66 } : { x0: -0.16, x1: 0.84, y0: -0.34, y1: 0.56 };
-  else if (tall) {
-    // A hand of two or more rows pushes the controls, and so the chain, further up.
-    const y0 = open ? -1 + (2 * (table.sheet + 90)) / innerHeight
-      : Math.max(-0.34, -1 + (2 * ((table.reach ?? 0) + 64)) / innerHeight);
-    const low = table.yard.length && table.yardSpot().low;
-    table.region = { x0: -0.9, x1: 0.9, y0, y1: low ? 0.5 : 0.58 };
-  }
-  else if (open) {
-    // Card width plus its margin, and room for the right-hand seat's open tiles between it and the chain.
-    const x1 = 1 - (2 * (card.offsetWidth + 36)) / innerWidth - (match.n > 2 ? 0.24 : 0.02);
-    table.region = { x0: -0.72, x1, y0: -0.4, y1: 0.58 };
-  }
-  else table.region = { x0: -0.7, x1: readOpen ? 0.54 : 0.7, y0: -0.4, y1: 0.58 };
+  const card = $('#result');
+  return table.frame({
+    menu: document.body.dataset.screen === 'menu', read: readOpen,
+    card: card.hidden ? null : { w: card.offsetWidth, h: card.offsetHeight },
+  });
 }
 function openMenu() {
   match?.close?.();
@@ -406,8 +391,7 @@ function startGame() {
   table.speed = Number(settings.pace);
   $('#btn-hint').disabled = true;
   const options = { live: true, table: +setup.table, variant: +setup.variant, level: setup.level, target: +setup.target };
-  // Two frames for the browser to paint the plates and buttons, so that this does not fall into the deal.
-  requestAnimationFrame(() => requestAnimationFrame(() => runMatch(options)));
+  runMatch(options);
 }
 
 function showRecord() {
@@ -425,6 +409,7 @@ function applySettings() {
   if (match?.live) table.speed = Number(settings.pace);
   table.setGraphics(settings.graphics);
   setSound(settings.sound === 'on');
+  setMusic(settings.music);
 }
 
 const bind = (form, data, key, after) => {
@@ -449,7 +434,9 @@ $('#btn-read').onclick = () => {
 };
 addEventListener('resize', () => { frameTable(); table.resize(); });
 addEventListener('keydown', (e) => {
-  if (e.metaKey || e.ctrlKey || $('#settings').open || !match?.live) return;
+  if (e.metaKey || e.ctrlKey || $('#settings').open) return;
+  if (e.key === 'm') $(`#settings [name=music][value=${settings.music === 'off' ? 'on' : 'off'}]`).click();
+  if (!match?.live) return;
   if (e.key === 'h') match.hint?.();
   if (e.key === 'r') $('#btn-read').click();
   if (e.key === 'Escape') {
@@ -460,7 +447,5 @@ addEventListener('keydown', (e) => {
 
 applySettings();
 openMenu();
-// For the screenshot and timing scripts, which run on this computer. Never on the published page: it holds every hand.
-if (location.hostname === 'localhost' && new URLSearchParams(location.search).has('test')) {
-  window.boneyard = { get match() { return match; }, table };
-}
+try { audio(); } catch { /* no audio device */ }
+if (test && test.has('test')) window.boneyard = { get match() { return match; }, table }; // holds every hand

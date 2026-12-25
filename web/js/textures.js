@@ -2,7 +2,8 @@
 import * as T from '../vendor/three.js';
 import { TILES } from './tiles.js';
 
-const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
+const canvas = (w, h) => (globalThis.document ? Object.assign(document.createElement('canvas'), { width: w, height: h })
+  : new OffscreenCanvas(w, h)); // the table usually lives on a thread, where there is no document
 const rng = (s) => () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
 
 export const TILE_SETS = {
@@ -68,11 +69,18 @@ const SPOTS = {
   6: [[-1, -1], [0, -1], [1, -1], [-1, 1], [0, 1], [1, 1]],
 };
 
-/** Colour and normal maps for all 28 faces. Pips and the centre line are carved in. */
+const COLUMNS = 7, ROWS = 4;
+/** Where a face lies in the sheet that tileFaces draws: [left, bottom, width, height] in texture coordinates. */
+export const faceSpot = (tile) => [(tile % COLUMNS) / COLUMNS, 1 - (Math.floor(tile / COLUMNS) + 1) / ROWS, 1 / COLUMNS, 1 / ROWS];
+
+/** One sheet with all 28 faces, as a colour and a normal map. Pips and the centre line are carved in. */
 export function tileFaces(set, anisotropy) {
   const W = 384, H = 192, R = 17.5, STEP = 46;
-  return TILES.map(([a, b]) => {
-    const color = canvas(W, H), c = color.getContext('2d');
+  const color = canvas(W * COLUMNS, H * ROWS), normal = canvas(W * COLUMNS, H * ROWS);
+  const c = color.getContext('2d'), n = normal.getContext('2d');
+  TILES.forEach(([a, b], tile) => {
+    const left = (tile % COLUMNS) * W, top = Math.floor(tile / COLUMNS) * H;
+    c.setTransform(1, 0, 0, 1, left, top);
     c.fillStyle = set.body;
     c.fillRect(0, 0, W, H);
     const pits = [[a, W * 0.25], [b, W * 0.75]].flatMap(([v, cx]) =>
@@ -87,7 +95,6 @@ export function tileFaces(set, anisotropy) {
     c.fillRect(W / 2 - 2.5, 20, 5, H - 40);
     pin(c, W / 2, H / 2, 9.5);
 
-    const normal = canvas(W, H), n = normal.getContext('2d');
     const img = n.createImageData(W, H), px = img.data;
     for (let i = 0; i < px.length; i += 4) [px[i], px[i + 1], px[i + 2], px[i + 3]] = [128, 128, 255, 255];
     const bowl = (cx, cy, r, depth) => {
@@ -110,13 +117,12 @@ export function tileFaces(set, anisotropy) {
         px[(y * W + x) * 4] = 128 + v;
       }
     }
-    n.putImageData(img, 0, 0);
-    const map = new T.CanvasTexture(color);
-    map.colorSpace = T.SRGBColorSpace;
-    const normalMap = new T.CanvasTexture(normal);
-    map.anisotropy = normalMap.anisotropy = anisotropy;
-    return { map, normalMap };
+    n.putImageData(img, left, top);
   });
+  const map = new T.CanvasTexture(color), normalMap = new T.CanvasTexture(normal);
+  map.colorSpace = T.SRGBColorSpace;
+  map.anisotropy = normalMap.anisotropy = anisotropy;
+  return { map, normalMap };
 }
 
 /** Poured terrazzo: stone chips scattered in pale plaster. */

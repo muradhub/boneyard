@@ -239,3 +239,27 @@ None of these saves time. They make the same frames feel better.
 | 5 | Do not restart a move that is already heading to the same place | It changed speed in mid-air, and the next step began too early | Accept | |
 | 6 | Deal fewer tiles at once | Every frame draws all tiles anyway | Reject | The agent advised against it too |
 
+## Wave 6: a second core, and music
+
+Asked for by the player: "a lot better now", but moving tiles still stuttered now and then, so use one more core for them. Done by the lead alone.
+
+The earlier measurements had missed the cause twice over: they ran without a visible window, and with the sound off. This time Chrome's own record of the frames that reached the screen was read, in a real window with sound on, counting only the time in which tiles move.
+
+| | Before | After |
+|---|---|---|
+| Frames lost while tiles are played | 3 of 213, 3 of 213 | 1 of 353, 0 of 354 |
+| Frames lost during a deal | 17, 15 | 6, 6, nearly all before the first tile moves |
+| Longest freeze during a deal | 249, 183 ms | 117, 117 ms, while the menu closes |
+| Graphics process, ms of tile drawing per frame of a deal | 7.9, 8.4 | 1.6, 1.5 |
+| Drawing orders per frame | 65 | 7 |
+
+| # | Change | Reasoning |
+|---|---|---|
+| 1 | The table is drawn on a thread of its own | Plates, sounds and settings can no longer hold up a moving tile. If a browser cannot do it, or the thread fails to load, the same code runs in the page. Both ways were played with a real mouse |
+| 2 | Open the audio device while the page loads | The first sound of a game froze the page for 100 to 170 ms, in the middle of the deal. The worst stutter of all |
+| 3 | Draw all tiles together | Bodies are copies of one shape and faces are one sheet, instead of about 60 separate orders |
+| 4 | Name plates on small layers of their own, fading by opacity only | Whenever a tile landed, repainting the plates cost 13 to 19 ms, one lost frame each time. A second core does not help here: Chrome paints the page and the tiles in one shared process |
+| 5 | Paint the game's buttons before the deal starts | 160 ms that nobody notices, instead of a freeze among flying tiles |
+
+**Music.** Slow seventh chords on a soft electric piano over a pad, sometimes a few notes of a tune, no beat. It is composed as it plays, half a minute at a time, so it never loops and needs no audio files. It stays in C major, the key of the game's chimes. As played it sits about 30 dB below full scale and varies by about 1 dB, with no clicks. Composing half a minute takes about a second on a background thread. On, Quiet and Off are in the settings, M switches it, and it pauses in a hidden tab. Whether it is pleasant was judged from measurements only; nobody has reviewed it by ear yet.
+

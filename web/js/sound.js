@@ -1,19 +1,34 @@
 // Small synthesised sounds: tiles on stone, a knock, a win. No audio files.
-let ctx, on = true;
+let ctx, hiss, on = true;
 export const setSound = (v) => { on = v; };
 
+/**
+ * Opens the audio device, or gives the one that is open. That can take a tenth of a second, so main.js asks for it
+ * while the page loads. It stays silent until the player has clicked or pressed a key, as browsers demand.
+ */
+export function audio() {
+  if (ctx) return ctx;
+  ctx = new AudioContext();
+  hiss = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+  const d = hiss.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const wake = () => { if (!document.hidden && navigator.userActivation?.hasBeenActive !== false) ctx.resume(); };
+  for (const e of ['pointerup', 'keydown']) addEventListener(e, wake);
+  // Nothing plays on in a tab nobody is looking at.
+  document.addEventListener('visibilitychange', () => (document.hidden ? ctx.suspend() : wake()));
+  return ctx;
+}
+
+const FADE = Float32Array.from({ length: 24 }, (_, i) => (1 - i / 23) ** 5);
 function noise(t, { freq, q, dur, gain }) {
-  const len = Math.ceil(ctx.sampleRate * dur), buf = ctx.createBuffer(1, len, ctx.sampleRate);
-  const d = buf.getChannelData(0);
-  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len) ** 5;
-  const src = Object.assign(ctx.createBufferSource(), { buffer: buf });
+  const src = Object.assign(ctx.createBufferSource(), { buffer: hiss });
   const f = Object.assign(ctx.createBiquadFilter(), { type: 'bandpass' });
   const g = ctx.createGain();
   f.frequency.value = freq * (0.94 + Math.random() * 0.12);
   f.Q.value = q;
-  g.gain.value = gain;
+  g.gain.setValueCurveAtTime(FADE.map((v) => v * gain), t, dur);
   src.connect(f).connect(g).connect(ctx.destination);
-  src.start(t);
+  src.start(t, Math.random() * (1 - dur), dur);
 }
 function tone(t, freq, dur, gain, type = 'sine') {
   const o = Object.assign(ctx.createOscillator(), { type }), g = ctx.createGain();
@@ -46,8 +61,7 @@ const SOUNDS = {
 export function sound(name) {
   if (!on || !navigator.userActivation?.hasBeenActive) return;
   try {
-    ctx ??= new AudioContext();
-    if (ctx.state === 'suspended') ctx.resume();
+    if (audio().state === 'suspended') ctx.resume();
     SOUNDS[name]?.(ctx.currentTime + 0.005);
   } catch { /* no audio device */ }
 }

@@ -1,9 +1,10 @@
-// The table: lights, tiles, animation and picking. Knows nothing about rules.
+// The table: lights, tiles, animation and picking. Knows nothing about rules, nor about the page around it:
+// it usually runs on a thread of its own (see table.js).
 import * as T from '../vendor/three.js';
 import { TILES } from './tiles.js';
 import { fitChain } from './layout.js';
 import { Governor, ratios } from './quality.js';
-import { LeafShade, TILE_SETS, contactShade, terrazzo, tileBack, tileFaces } from './textures.js';
+import { LeafShade, TILE_SETS, contactShade, faceSpot, terrazzo, tileBack, tileFaces } from './textures.js';
 
 const V = (x, y, z) => new T.Vector3(x, y, z);
 const THICK = 0.4, UP = V(0, 1, 0);
@@ -38,9 +39,11 @@ function basis(x, y) {
 }
 
 export class Table3D {
-  constructor(el, { reducedMotion = false } = {}) {
-    this.el = el;
-    this.calm = reducedMotion;
+  /** size: the window, { w, h, dpr }. level: where automatic resolution left off last time. */
+  constructor(el, { calm = false, size, level = 0, hidden = false }) {
+    this.calm = calm;
+    this.size = size;
+    this.hidden = hidden;
     this.speed = 1;
     const r = (this.renderer = new T.WebGLRenderer({ canvas: el, antialias: true, powerPreference: 'high-performance' }));
     r.shadowMap.enabled = true;
@@ -89,38 +92,53 @@ export class Table3D {
     this.body = body;
     this.rim = Array.from({ length: at.count }, (_, i) =>
       Math.min(1, 4 * (1 - Math.max(...[normal.getX(i), normal.getY(i), normal.getZ(i)].map(Math.abs)))));
-    const face = new T.PlaneGeometry(1.8, 0.8);
-    face.rotateX(-Math.PI / 2);
-    face.translate(0, THICK / 2 + 0.0015, 0);
+    // All tiles are drawn together, which spares the graphics driver a long list of small orders: their bodies
+    // are copies of one shape (those in the hand apart, because they cast no shadow), and their faces, like the
+    // contact shade under them, are one sheet of quads that #pose moves about.
     this.bodyMat = new T.MeshPhysicalMaterial({ ...POLISH, vertexColors: true });
-    this.faces = TILES.map(() => new T.MeshPhysicalMaterial(FACE_POLISH));
+    const copies = (shape, material, n) => {
+      const m = new T.InstancedMesh(shape, material, n);
+      m.count = 0;
+      m.frustumCulled = false;
+      this.scene.add(m);
+      return m;
+    };
+    const N = TILES.length;
+    this.laid = copies(body, this.bodyMat, N);
+    this.held = copies(body, this.bodyMat, N);
+    this.laid.castShadow = this.laid.receiveShadow = this.held.receiveShadow = true;
     // Yellow tab above a hand tile that can be played.
     const tab = new T.RoundedBoxGeometry(0.15, 0.06, 0.66, 2, 0.028);
-    const sun = new T.MeshBasicMaterial({ color: '#ffc21a', toneMapped: false });
-    this.tiles = TILES.map((_, i) => {
-      const g = new T.Group();
-      const b = new T.Mesh(body, this.bodyMat), f = new T.Mesh(face, this.faces[i]);
-      b.castShadow = b.receiveShadow = f.receiveShadow = true;
-      const mark = new T.Mesh(tab, sun);
-      mark.position.set(-1.17, THICK / 2 - 0.05, 0);
-      f.visible = mark.visible = false;
-      g.add(b, f, mark);
-      Object.assign(g.userData, { tile: i, mark, move: null });
-      g.position.set(0, -5, 0);
-      this.scene.add(g);
-      return g;
+    tab.translate(-1.17, THICK / 2 - 0.05, 0);
+    this.marks = copies(tab, new T.MeshBasicMaterial({ color: '#ffc21a', toneMapped: false }), N);
+    /** One quad per tile, cut out of a strip. */
+    const quads = (material) => {
+      const g = new T.PlaneGeometry(1, 1, N * 2 - 1, 1);
+      g.setIndex(TILES.flatMap((_, i) => [0, 1, 2, 1, 3, 2].map((k) => i * 4 + k)));
+      const m = new T.Mesh(g, material);
+      m.frustumCulled = false;
+      this.scene.add(m);
+      return m;
+    };
+    const corners = [[0, 0], [1, 0], [0, 1], [1, 1]];
+    this.faces = quads(new T.MeshPhysicalMaterial(FACE_POLISH));
+    this.faces.receiveShadow = true;
+    // It ties tiles to the table; in the hand, held well above it, this soft patch stands in for the sun's shadow.
+    this.contact = quads(new T.MeshBasicMaterial({ color: '#0b1714', alphaMap: contactShade(), transparent: true, opacity: 0.42, depthWrite: false }));
+    TILES.forEach((_, i) => {
+      const [x, y, w, h] = faceSpot(i);
+      corners.forEach(([u, v], k) => {
+        this.contact.geometry.attributes.uv.setXY(i * 4 + k, u, v);
+        this.faces.geometry.attributes.uv.setXY(i * 4 + k, x + u * w, y + v * h);
+      });
     });
-
-    // Contact shade under every tile, all in one draw call. It ties tiles to the table; in the hand,
-    // held well above it, this soft patch stands in for the sun's shadow.
-    // One strip of quads, re-cut into a separate quad per tile, which #shade moves about.
-    const patches = new T.PlaneGeometry(1, 1, TILES.length * 2 - 1, 1);
-    patches.setIndex(TILES.flatMap((_, i) => [0, 1, 2, 1, 3, 2].map((k) => i * 4 + k)));
-    TILES.forEach((_, i) => [[0, 0], [1, 0], [0, 1], [1, 1]].forEach(([u, v], k) => patches.attributes.uv.setXY(i * 4 + k, u, v)));
-    this.contact = new T.Mesh(patches,
-      new T.MeshBasicMaterial({ color: '#0b1714', alphaMap: contactShade(), transparent: true, opacity: 0.42, depthWrite: false, side: T.DoubleSide }));
-    this.contact.frustumCulled = false;
-    this.scene.add(this.contact);
+    // Where each tile is. These are never drawn themselves, only used to find the one under the pointer.
+    this.tiles = TILES.map((_, i) => {
+      const m = new T.Mesh(body, this.bodyMat);
+      Object.assign(m.userData, { tile: i, move: null, open: false });
+      m.position.set(0, -5, 0);
+      return m;
+    });
 
     this.ghosts = [0, 1].map((side) => {
       const m = new T.Mesh(new T.RoundedBoxGeometry(1.96, 0.1, 0.96, 3, 0.05),
@@ -136,25 +154,21 @@ export class Table3D {
     this.racks = [];
     this.yard = [];
     this.playable = new Map();
-    this.region = { x0: -0.72, x1: 0.72, y0: -0.4, y1: 0.6 };
     this.view = { scale: 1, ox: 0, oz: 0 };
-    this.shift = 0; // where the seats at top and bottom centre themselves (-1..1)
+    this.around = { menu: true, read: false, card: null };
     this.ray = new T.Raycaster();
     this.on = {};
-    let level = 0;
-    try { level = Math.max(0, Number(localStorage.getItem('boneyard.level')) || 0); } catch { /* private mode */ }
     this.gov = new Governor(level);
     this.graphics = 'auto';
     this.streak = 0; // frames in a row with something moving
     this.drawn = 0;
     this.setTiles('ebony');
     this.setTime('noon');
-    this.resize();
-    this.#pointer();
+    this.resize(size);
     this.#warm();
     let last = 0;
     r.setAnimationLoop((now) => {
-      if (document.hidden) return;
+      if (this.hidden) return;
       this.#govern(now - last); // before drawing: a resized canvas is blank until the next frame
       this.#frame(now, Math.min(50, now - last));
       last = now;
@@ -180,16 +194,11 @@ export class Table3D {
     this.rim.forEach((k, i) => colors.setXYZ(i,
       1 + k * (edge.r / flat.r - 1), 1 + k * (edge.g / flat.g - 1), 1 + k * (edge.b / flat.b - 1)));
     colors.needsUpdate = true;
-    tileFaces(set, aniso).forEach((f, i) => {
-      const m = this.faces[i];
-      m.map?.dispose();
-      m.normalMap?.dispose();
-      Object.assign(m, f, { roughness: set.rough });
-      m.needsUpdate = true;
-      // Now, rather than when the tile is first turned over.
-      this.renderer.initTexture(m.map);
-      this.renderer.initTexture(m.normalMap);
-    });
+    const m = this.faces.material;
+    m.map?.dispose();
+    m.normalMap?.dispose();
+    Object.assign(m, tileFaces(set, aniso), { roughness: set.rough });
+    m.needsUpdate = true;
     this.wake();
   }
 
@@ -201,6 +210,7 @@ export class Table3D {
       was.push([o, o.visible, o.frustumCulled]);
       o.visible = true;
       o.frustumCulled = false;
+      if (o.isInstancedMesh) o.count = 1;
     });
     this.renderer.render(this.scene, this.camera); // no tile is on the table yet, and the first frame replaces it
     for (const [o, visible, frustumCulled] of was) Object.assign(o, { visible, frustumCulled });
@@ -231,11 +241,49 @@ export class Table3D {
     this.wake();
   }
 
+  /** Nobody is looking: tiles go straight to their places. */
+  hide(hidden) {
+    this.hidden = hidden;
+    this.wake();
+  }
+
+  pace(speed) {
+    this.speed = speed;
+  }
+
   // ---------------------------------------------------------------- geometry of the view
-  resize() {
-    const w = innerWidth, h = innerHeight, aspect = w / h;
+  /** What surrounds the table: the menu, the panel with their read, a result card ({ w, h } in px) or null. */
+  frame(around) {
+    this.around = around;
+    this.#reframe();
+  }
+
+  /** Works out which part of the window is free for the chain (-1..1 on both axes). */
+  #reframe() {
+    const { menu, card, read } = this.around, { w, h } = this.size, tall = this.portrait;
+    this.shift = menu && !tall ? 0.36 : 0; // where the seats at top and bottom centre themselves
+    // The result card docks beside the table (a sheet below it on phones) so the finished chain stays in view.
+    this.docked = Boolean(card) && !tall;
+    this.sheet = card && tall ? card.h : 0;
+    if (menu) this.region = tall ? { x0: -0.9, x1: 0.9, y0: 0.42, y1: 0.66 } : { x0: -0.16, x1: 0.84, y0: -0.34, y1: 0.56 };
+    else if (tall) {
+      // A hand of two or more rows pushes the controls, and so the chain, further up.
+      const y0 = card ? -1 + (2 * (card.h + 90)) / h : Math.max(-0.34, -1 + (2 * ((this.reach ?? 0) + 64)) / h);
+      const low = this.yard.length && this.yardSpot().low;
+      this.region = { x0: -0.9, x1: 0.9, y0, y1: low ? 0.5 : 0.58 };
+    } else if (card) {
+      // Card width plus its margin, and room for the right-hand seat's open tiles between it and the chain.
+      const x1 = 1 - (2 * (card.w + 36)) / w - (this.racks.filter(Boolean).length > 1 ? 0.24 : 0.02);
+      this.region = { x0: -0.72, x1, y0: -0.4, y1: 0.58 };
+    } else this.region = { x0: -0.7, x1: read ? 0.54 : 0.7, y0: -0.4, y1: 0.58 };
+  }
+
+  resize(size) {
+    this.size = size;
+    const { w, h, dpr } = size, aspect = w / h;
     this.portrait = aspect < 0.85;
-    this.ratios = ratios(devicePixelRatio);
+    this.#reframe();
+    this.ratios = ratios(dpr);
     this.renderer.setSize(w, h, false);
     this.setGraphics(this.graphics);
     const c = this.camera;
@@ -260,7 +308,7 @@ export class Table3D {
 
   toScreen(p) {
     const q = p.clone().project(this.camera);
-    return { x: ((q.x + 1) / 2) * innerWidth, y: ((1 - q.y) / 2) * innerHeight };
+    return { x: ((q.x + 1) / 2) * this.size.w, y: ((1 - q.y) / 2) * this.size.h };
   }
 
   // ---------------------------------------------------------------- arranging
@@ -327,7 +375,7 @@ export class Table3D {
   #placeHand(go) {
     // Over a phone's result sheet your remaining tiles lie on the table like everyone else's.
     if (this.sheet) {
-      const c = this.at(0, -1 + (2 * (this.sheet + 34)) / innerHeight), s = Math.min(0.62, 9 / (this.hand.length * 1.1));
+      const c = this.at(0, -1 + (2 * (this.sheet + 34)) / this.size.h), s = Math.min(0.62, 9 / (this.hand.length * 1.1));
       this.hand.forEach((tile, i) => go(tile, {
         p: V(c.x + (i - (this.hand.length - 1) / 2) * s * 1.1, (THICK / 2) * s, c.z),
         q: basis(V(0, 0, 1), UP), s,
@@ -338,8 +386,12 @@ export class Table3D {
     // How far the hand reaches up from the bottom of the window, so controls can stay clear of it.
     if (spots.length) {
       const reach = Math.max(...spots.map((h) =>
-        innerHeight - this.toScreen(h.p.clone().addScaledVector(h.down, -1.3 * h.s)).y));
-      if (Math.abs(reach - (this.reach ?? 0)) > 2) this.on.reach?.((this.reach = reach));
+        this.size.h - this.toScreen(h.p.clone().addScaledVector(h.down, -1.3 * h.s)).y));
+      if (Math.abs(reach - (this.reach ?? 0)) > 2) {
+        this.reach = reach;
+        this.#reframe();
+        this.on.reach?.(reach);
+      }
     }
     for (const h of spots) {
       const live = this.playable.has(h.tile), hot = this.hot === h.tile || this.picked === h.tile;
@@ -392,7 +444,7 @@ export class Table3D {
       c = this.at(spot.x, spot.y);
     } else {
       // Higher on a phone held sideways, where your name plate reaches far up the window.
-      const y = innerHeight < 500 ? -0.12 : -0.42;
+      const y = this.size.h < 500 ? -0.12 : -0.42;
       c = this.at(this.shift ? 0.86 : -0.85, y);
       // Narrower windows (tablets) would cut the pile off at the edge.
       if (!this.shift) c.x = Math.max(c.x, this.at(-1, y).x + 1.7);
@@ -454,6 +506,7 @@ export class Table3D {
     this.hand = [...hand];
     racks.forEach((r, i) => { if (r) this.racks[i].tiles = [...r.tiles]; });
     this.yard = [...yard];
+    this.#reframe();
     this.#faces();
     let k = 0;
     const jobs = [];
@@ -468,7 +521,7 @@ export class Table3D {
   #faces() {
     const { hand, chain, racks } = this;
     const open = new Set([...hand, chain.first, ...chain.left, ...chain.right, ...racks.flatMap((r) => (r?.open ? r.tiles : []))]);
-    this.tiles.forEach((m, i) => { m.children[1].visible = open.has(i); });
+    this.tiles.forEach((m, i) => { m.userData.open = open.has(i); });
     this.wake();
   }
 
@@ -513,7 +566,7 @@ export class Table3D {
     this.playable = playable;
     this.wake();
     this.picked = this.hot = null;
-    this.arrange(false, { dur: 220, arc: 0 });
+    return this.arrange(false, { dur: 220, arc: 0 });
   }
 
   focusTile(tile) {
@@ -566,8 +619,8 @@ export class Table3D {
 
   #hitHand(nx, ny) {
     this.ray.setFromCamera(new T.Vector2(nx, ny), this.camera);
-    const hits = this.ray.intersectObjects(this.hand.map((t) => this.tiles[t]), true);
-    return hits.length ? hits[0].object.parent.userData.tile : null;
+    const hits = this.ray.intersectObjects(this.hand.map((t) => this.tiles[t]), false);
+    return hits.length ? hits[0].object.userData.tile : null;
   }
 
   /** The hand tile under the pointer. A raised tile still counts just below itself: otherwise lifting
@@ -577,52 +630,54 @@ export class Table3D {
     return t == null && this.hot != null && this.#hitHand(nx, ny + 0.08) === this.hot ? this.hot : t;
   }
 
-  #pointer() {
-    const el = this.el;
-    const ndc = (e) => [(e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2];
-    el.addEventListener('pointermove', (e) => {
-      const [x, y] = ndc(e);
-      if (this.press && this.drag == null && Math.hypot(e.clientX - this.press.x, e.clientY - this.press.y) > 9) {
-        this.drag = this.press.tile;
-        this.showGhosts(this.drag);
-      }
-      if (this.drag != null) {
-        this.dragAt = this.at(x, y, 1.3); // #follow takes the tile there
-        this.near = this.#nearGhost(x, y, 2.6);
-        return;
-      }
-      if (e.pointerType === 'touch') return;
-      const t = this.#under(x, y), ok = t != null && this.playable.has(t);
-      el.style.cursor = ok || this.#nearGhost(x, y, this.view.scale) != null ? 'pointer' : '';
-      if (this.picked == null || ok) this.focusTile(ok ? t : null);
-    });
-    el.addEventListener('pointerdown', (e) => {
-      const [x, y] = ndc(e), t = this.#under(x, y);
-      if (t != null && this.playable.has(t)) {
-        this.press = { tile: t, x: e.clientX, y: e.clientY };
-        el.setPointerCapture(e.pointerId);
-      } else if (this.picked != null) {
-        const side = this.#nearGhost(x, y, Math.max(1.2, this.view.scale * 1.5));
-        if (side != null) this.on.play?.(this.picked, side);
-        else this.pick(null);
-      } else if (t != null && this.playable.size) this.on.refused?.(t);
-    });
-    const up = (e) => {
-      const { press, drag } = this;
-      this.press = this.drag = null;
-      if (drag != null) {
-        const [x, y] = ndc(e), side = this.#nearGhost(x, y, 2.6);
-        this.near = null;
-        if (side != null && e.type === 'pointerup') this.on.play?.(drag, side);
-        else this.allow(this.playable);
-      } else if (press && e.type === 'pointerup') {
-        const sides = this.playable.get(press.tile);
-        if (sides?.length === 1) this.on.play?.(press.tile, sides[0]);
-        else this.pick(press.tile);
-      }
-    };
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
+  /** kind: move, down, up or cancel, at a place in the window. */
+  pointer(kind, px, py, touch) {
+    const x = (px / this.size.w) * 2 - 1, y = 1 - (py / this.size.h) * 2;
+    if (kind === 'move') this.#pointed(px, py, x, y, touch);
+    else if (kind === 'down') this.#pressed(px, py, x, y);
+    else this.#released(kind, x, y);
+  }
+
+  #pointed(px, py, x, y, touch) {
+    if (this.press && this.drag == null && Math.hypot(px - this.press.x, py - this.press.y) > 9) {
+      this.drag = this.press.tile;
+      this.showGhosts(this.drag);
+    }
+    if (this.drag != null) {
+      this.dragAt = this.at(x, y, 1.3); // #follow takes the tile there
+      this.near = this.#nearGhost(x, y, 2.6);
+      return;
+    }
+    if (touch) return;
+    const t = this.#under(x, y), ok = t != null && this.playable.has(t);
+    const cursor = ok || this.#nearGhost(x, y, this.view.scale) != null ? 'pointer' : '';
+    if (cursor !== this.cursor) this.on.cursor?.((this.cursor = cursor));
+    if (this.picked == null || ok) this.focusTile(ok ? t : null);
+  }
+
+  #pressed(px, py, x, y) {
+    const t = this.#under(x, y);
+    if (t != null && this.playable.has(t)) this.press = { tile: t, x: px, y: py };
+    else if (this.picked != null) {
+      const side = this.#nearGhost(x, y, Math.max(1.2, this.view.scale * 1.5));
+      if (side != null) this.on.play?.(this.picked, side);
+      else this.pick(null);
+    } else if (t != null && this.playable.size) this.on.refused?.(t);
+  }
+
+  #released(kind, x, y) {
+    const { press, drag } = this;
+    this.press = this.drag = null;
+    if (drag != null) {
+      const side = this.#nearGhost(x, y, 2.6);
+      this.near = null;
+      if (side != null && kind === 'up') this.on.play?.(drag, side);
+      else this.allow(this.playable);
+    } else if (press && kind === 'up') {
+      const sides = this.playable.get(press.tile);
+      if (sides?.length === 1) this.on.play?.(press.tile, sides[0]);
+      else this.pick(press.tile);
+    }
   }
 
   // ---------------------------------------------------------------- motion
@@ -633,7 +688,7 @@ export class Table3D {
       return new Promise((done) => { const first = old.done; old.done = () => { first(); done(); }; });
     }
     old?.done();
-    if (instant || document.hidden) {
+    if (instant || this.hidden) {
       m.position.copy(p);
       m.quaternion.copy(q);
       m.scale.setScalar(s);
@@ -655,19 +710,31 @@ export class Table3D {
     });
   }
 
-  /** Lays each tile's contact shade under its current outline, and stops held tiles casting sun shadows. */
-  #shade() {
+  /** Puts what is drawn where the tiles are: bodies, faces, yellow tabs and contact shade. */
+  #pose() {
     const patch = this.contact.geometry.attributes.position, sunward = Math.sign(this.sun.position.x);
+    const face = this.faces.geometry.attributes, { laid, held, marks } = this;
+    let casting = 0;
+    held.count = marks.count = 0;
     for (let i = 0; i < this.tiles.length; i++) {
-      const m = this.tiles[i], body = m.children[0], s = m.scale.x;
+      const m = this.tiles[i], s = m.scale.x, { x: px, y: py, z: pz } = m.position;
+      m.updateMatrixWorld();
+      const there = py > -1; // not dealt yet
+      // Tiles in the hand float far above the table: the sun's shadow would fall somewhere else entirely.
       const inHand = !this.sheet && this.drag !== i && this.hand.includes(i);
-      if (body.castShadow === inHand) {
-        body.castShadow = !inHand;
-        this.renderer.shadowMap.needsUpdate = true;
+      if (there) inHand ? held.setMatrixAt(held.count++, m.matrixWorld) : laid.setMatrixAt(casting++, m.matrixWorld);
+      if (there && this.drag !== i && this.playable.has(i)) marks.setMatrixAt(marks.count++, m.matrixWorld);
+
+      const e = m.matrixWorld.elements;
+      // The face: 1.8 by 0.8, a hair above the body, seen from above with its first half to the left.
+      const up = THICK / 2 + 0.0015, open = m.userData.open && there;
+      for (let k = 0; k < 4; k++) {
+        const x = open ? (k & 1 ? 0.9 : -0.9) : 0, z = open ? (k & 2 ? -0.4 : 0.4) : 0, v = i * 4 + k;
+        face.position.setXYZ(v, px + e[0] * x + e[4] * up + e[8] * z, py + e[1] * x + e[5] * up + e[9] * z, pz + e[2] * x + e[6] * up + e[10] * z);
+        face.normal.setXYZ(v, e[4] / s, e[5] / s, e[6] / s);
       }
-      m.updateMatrix();
-      // The tile's three half-axes seen from above; the longest flat one sets the patch's direction.
-      const e = m.matrix.elements, { x: px, y: py, z: pz } = m.position;
+
+      // The tile's three half-axes seen from above; the longest flat one sets the direction of its shade.
       const ax = e[0] * 0.98, az = e[2] * 0.98, bx = e[4] * 0.2, bz = e[6] * 0.2, cx = e[8] * 0.48, cz = e[10] * 0.48;
       const la = Math.hypot(ax, az), lc = Math.hypot(cx, cz), l = Math.max(la, lc) || 1;
       const ux = (la > lc ? ax : cx) / l, uz = (la > lc ? az : cz) / l;
@@ -676,14 +743,17 @@ export class Table3D {
       // Away from the sun, and further the higher a held tile floats.
       const off = inHand ? 0.22 * py : 0.05 * s, grow = inHand ? 0.17 * s : 0.1 * s;
       const x = px - sunward * off, z = pz + off * 0.7;
-      // The patch is half dark 0.2 of the way in from its edge, hence the 1.3. Undealt tiles get none.
-      const a = py < -1 ? 0 : (w + grow) * 1.3, b = py < -1 ? 0 : (d + grow) * 1.3;
+      // The patch is half dark 0.2 of the way in from its edge, hence the 1.3.
+      const a = there ? (w + grow) * 1.3 : 0, b = there ? (d + grow) * 1.3 : 0;
       for (let k = 0; k < 4; k++) {
         const u = k & 1 ? a : -a, v = k & 2 ? b : -b;
         patch.setXYZ(i * 4 + k, x + u * ux - v * uz, 0.006, z + u * uz + v * ux);
       }
     }
-    patch.needsUpdate = true;
+    // A tile came to the hand or left it.
+    if (casting !== laid.count) this.renderer.shadowMap.needsUpdate = true;
+    laid.count = casting;
+    for (const a of [patch, face.position, face.normal, laid.instanceMatrix, held.instanceMatrix, marks.instanceMatrix]) a.needsUpdate = true;
   }
 
   /** Eases the dragged tile to the pointer, equally fast however often either of them updates. */
@@ -707,13 +777,12 @@ export class Table3D {
     this.streak = 0;
     if (this.graphics !== 'auto' || !this.gov.rest(this.ratios.length)) return;
     this.setGraphics('auto');
-    try { localStorage.setItem('boneyard.level', this.gov.level); } catch { /* private mode */ }
+    this.on.level?.(this.gov.level);
   }
 
   #frame(now, dt) {
     let moving = this.drag != null;
     for (const m of this.tiles) {
-      m.userData.mark.visible = this.drag !== m.userData.tile && this.playable.has(m.userData.tile);
       const k = m.userData.move;
       if (!k) continue;
       moving = true;
@@ -726,7 +795,7 @@ export class Table3D {
       m.position.y += Math.sin(Math.PI * e) * k.arc;
       m.quaternion.slerpQuaternions(k.q0, k.q, Math.min(1, e * 1.15));
       m.scale.setScalar(k.s0 + (k.s - k.s0) * e);
-      if (m.children[0].castShadow) this.renderer.shadowMap.needsUpdate = true;
+      this.renderer.shadowMap.needsUpdate ||= this.sheet || !this.hand.includes(m.userData.tile);
       if (u === 1) {
         m.userData.move = null;
         k.done();
@@ -746,7 +815,7 @@ export class Table3D {
     this.stale = false;
     this.drawn = now;
     if (breeze) this.shade.draw(this.renderer, now / 1000);
-    this.#shade();
+    this.#pose();
     this.renderer.render(this.scene, this.camera);
   }
 }
