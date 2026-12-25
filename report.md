@@ -1,0 +1,47 @@
+# Agent report
+
+What each coding agent proposed, why, what the evidence said, and what was decided.
+
+Every agent worked in its own clone, had to back each idea with a test or a short experiment, and was told to report
+failed ideas too. The lead (Claude Opus 5.6) read every diff, re-ran the tests and made the accept/reject calls.
+
+**Rule for everyone, human request:** strict POMDP. No player, critic, training target or search may use opponents'
+hands or the boneyard order. `tests/test_no_leak.py` and `web/tests/no_leak.test.js` reshuffle all hidden tiles and
+require bit-identical inputs and moves; agents were not allowed to edit them and their hashes were checked after every run.
+
+## Wave 1: bugs and first UX pass
+
+### sol-a (GPT-6.2 Sol, medium): Python engine, PPO, evaluation, search
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Imagined deals must always respect known voids | Greedy dealing could paint itself into a corner; 7 to 11 broken deals in 7,680. Reserving room for constrained tiles (Hall's condition) gives 0 | Accept | Search should never imagine a deal that public information rules out |
+| 2 | Same imagined boneyard order for every candidate move | Moves were compared under different draw luck | Accept | Proper paired comparison, less noise for free |
+| 3 | Give each bot only the views of its own turns | The evaluator ran both bots on all tables and discarded half, so a bot was briefly handed the rival's hand | Accept | Moves were unaffected, but this is exactly what the POMDP rule forbids |
+| 4 | Separate random streams for deals and bots | An unused random draw in a bot changed later deals (10/24 vs 12/24 wins) | Accept | Evaluations are now reproducible and comparable |
+| 5 | No NaN when a window has no labels or decisions | Two failing tests on tiny windows | Accept | Real edge case |
+| 6 | Check KL before the step, not after the epoch | A batch far past the limit still applied four Adam steps | Accept | Safer. No measurable change in normal runs, as the agent said |
+| 7 | Count collection time in the time-based schedule | First update of a one-minute run used almost the full initial learning rate | Accept | Correct |
+| 8 | Hard error when `--resume` finds no checkpoint | A mistyped path silently started over | Changed | An error would break "reconnect and continue" on Colab. It now prints that it starts from scratch |
+| 9 | Keep the opening seat valid when a table shrinks | Seat 3 could be asked to lead a duel | Accept | Only reachable with mixed modes and `winner_leads`, cheap to fix |
+
+### haiku-a (Claude Haiku 5.5): browser game logic
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Do not mark a seat void after it draws a tile that fits | 6,377 "false voids" in 54,430 decisions, all about the player's own hand | **Reject** | The drawn tile must be played at once, so the flag is true for everyone else who sees it (0 false in 53,272 decisions). The change would cut the voids known about rivals from 1.26 to 0.19 per decision, the most useful clue in Draw |
+| 2 | Survive an AI worker that fails to load | Game froze for good at "Vera leads." | Accept | Real bug; opponents now fall back to the rule-based player |
+| 3 | Remove a dead condition in the "agreed with the AI" count | Always false | Accept | Cleanup |
+| 4 | Retry imagined deals that break a void (browser) | 42 broken in 8,040 adversarial deals, 0 after | Accept | Browser counterpart of sol-a's fix |
+
+### sonnet-a (Claude Sonnet 5.6): UX and visuals
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Yellow tab above every playable tile | The slight lift alone was easy to miss | Accept | Clearest single improvement; keeps yellow meaning "you can play here" |
+| 2 | Move phone controls up when the hand has two rows | Buttons covered the upper row of a 16-tile hand | Accept | Real bug in long Draw rounds |
+| 3 | Solid menu panel in the evening theme | Small text was unreadable on the lantern light | Accept | Also looks better |
+| 4 | Spoken move log for screen readers | Opponents' moves were not announced; draws are read as counts only | Accept | Leaks nothing. Not tried with a real screen reader |
+| 5 | Focus returns to your moves, Escape clears a picked tile | Keyboard players had to tab back every turn | Accept | |
+| 6 | "Which end? Pick a yellow space", and the open total in Fives | Two-ended choices were unclear | Accept | |
+| 7 | Layout fixes for phones held sideways | Top of the menu was unreachable | Accept | |
