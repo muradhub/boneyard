@@ -196,14 +196,15 @@ async function runMatch(options) {
     m.banked = true;
     refresh(m);
     if (round.winner >= 0) starter = round.winner;
-    const best = Math.max(...m.scores.map((_, s) => total(m, s)));
+    const [best, second] = [...new Array(m.teams ? 2 : m.n).keys()].map((s) => total(m, s)).sort((a, b) => b - a);
+    const finished = best >= m.target && best > second; // level at the top: play another round
     if (!m.live) {
       await wait(2600);
-      if (best >= m.target) m.scores.fill(0);
+      if (finished) m.scores.fill(0);
     } else {
-      await result(m, best >= m.target);
+      await result(m, finished);
       if (over(m)) return;
-      if (best >= m.target) {
+      if (finished) {
         m.scores.fill(0);
         starter = Math.floor(Math.random() * m.n);
       }
@@ -221,7 +222,8 @@ async function theirMove(m) {
     lastRead = { seat, odds: reply.read[(m.n - seat) % m.n - 1] };
     showRead();
   }
-  const least = (m.live ? 620 : 900) / table.speed;
+  // Master takes longer over harder choices. An uneven pause keeps that from telling how many moves it had.
+  const least = (!m.live ? 900 : m.level === 'master' ? 620 + Math.random() * 700 : 620) / table.speed;
   await wait(Math.max(0, least - (performance.now() - t0)));
   return reply.action;
 }
@@ -258,7 +260,8 @@ function yourMove(m) {
     m.hint = async () => {
       if (!advice) return prompt('That’s your only move.', 1800);
       const { action, probs } = await advice;
-      if (m.hint == null || !probs) return;
+      if (m.hint == null) return;
+      if (!probs) return prompt('Hints need the trained network, which did not load.', 2600);
       const t = action >> 1, end = round.nPlayed && options.get(t).length > 1 ? ` on the ${view.ends[action & 1]}` : '';
       table.pick(t);
       prompt(`The AI would play ${face(t)}${end} (${Math.round(probs[action] * 100)}% sure).`, 4200);
@@ -454,4 +457,7 @@ addEventListener('keydown', (e) => {
 
 applySettings();
 openMenu();
-if (new URLSearchParams(location.search).has('test')) window.boneyard = { get match() { return match; }, table };
+// For the screenshot and timing scripts, which run on this computer. Never on the published page: it holds every hand.
+if (location.hostname === 'localhost' && new URLSearchParams(location.search).has('test')) {
+  window.boneyard = { get match() { return match; }, table };
+}

@@ -144,3 +144,24 @@ Run by the lead: 6M decisions, two seeds. Current setup: +0.073 and +0.072 again
 | 9 | Match win: highlighted winner, match record, a ripple along the chain | The match ended like any other round | Accept | Off when the system asks for reduced motion |
 
 Cost: 85 draw calls before and after on desktop, 87 on a phone-sized window; frame time within run-to-run noise.
+
+### haiku-c (Claude Haiku 5.5): cheating and integration audit
+
+Result: no hidden information reaches a decision, a network input, a search or a training signal, in Python or in the browser. New tests cover all 12 modes one by one and the timing of the training labels; each was shown to fail when the rule is broken on purpose. 1,800 random rounds (33,021 decisions) matched exactly between the browser engine, the Python engine and the independent rules.
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Turn the hand in the menu's demo game face down | The screenshot shows six open tiles | Reject | It is a show game between AIs. The person watching has no seat in it, and the open hand makes the menu |
+| 2 | Hide Master's thinking time, always 1.3 s | Forced moves came back in 0 ms, others in 300 to 1,264 ms, so the pause told how many moves it had | Changed | Real tell, but a fixed 1.3 s makes the game drag. The shortest pause now varies between 0.6 and 1.3 s |
+| 3 | Remove the test hook `window.boneyard` | Anyone adding `?test` to the address could read every hand | Changed | It now exists only on localhost, where the screenshot and timing scripts need it |
+| 4 | Say so when a hint is not available | The button did nothing without the network | Accept | |
+| 5 | Ties at the end of a match go to the human | Both sides on exactly 100 read "You win the match" | Accept | Level at the top now means another round |
+| 6 | A player's own void flag after a forced draw | Its own hand holds the tile | Reject | Same point as haiku-a's: the flag is public and true for everyone who sees it |
+| 7 | Side tiles on phones may show a sliver of their face | Geometry only | Checked | Not on phones. Following it up, I found three real ways to peek, below |
+
+Found by the lead while checking point 7, all on the screen rather than in the AI, all fixed:
+
+- Each face-down boneyard tile was tilted by an angle computed from the tile itself, so a patient player could have learned to read it. The tilt now belongs to the place.
+- After a round the open tiles slid into the shuffle and on to their new owners, so a known tile could be followed into a new hand. They are now swapped unseen while face down.
+- One in 28 tiles dealt to a side seat turned its face towards the camera for a moment. Faces a player may not see are no longer drawn at all, which also saves about 20 draw calls.
+

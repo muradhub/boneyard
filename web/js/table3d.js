@@ -78,7 +78,7 @@ export class Table3D {
       b.castShadow = b.receiveShadow = f.receiveShadow = true;
       const mark = new T.Mesh(tab, sun);
       mark.position.set(-1.17, THICK / 2 - 0.05, 0);
-      mark.visible = false;
+      f.visible = mark.visible = false;
       g.add(b, f, mark);
       Object.assign(g.userData, { tile: i, mark, move: null });
       g.position.set(0, -5, 0);
@@ -340,7 +340,8 @@ export class Table3D {
     this.yard.forEach((tile, i) => {
       const x = (i % per) - (per - 1) / 2, z = Math.floor(i / per);
       const p = V(c.x + x * s * 1.1, (THICK / 2) * s, c.z + (z - (this.portrait ? 0.5 : 1)) * s * 2.12);
-      const wob = new T.Quaternion().setFromAxisAngle(UP, Math.sin(tile * 7.3) * 0.05);
+      // Crooked by place, not by tile: a tilt that belonged to the tile would give it away.
+      const wob = new T.Quaternion().setFromAxisAngle(UP, Math.sin(i * 7.3) * 0.05);
       go(tile, { p, q: wob.multiply(flat), s });
     });
   }
@@ -374,17 +375,24 @@ export class Table3D {
     // Shuffle face down in the middle, then hand out.
     const all = [...hand, ...racks.flatMap((r) => r?.tiles ?? []), ...yard];
     const down = basis(V(1, 0, 0), V(0, -1, 0)), mid = this.at((this.region.x0 + this.region.x1) / 2, 0.12);
-    await Promise.all(all.map((t, i) => {
+    const heap = (i) => {
       const a = i * 2.4, r = 0.5 + Math.sqrt(i) * 0.62;
-      return this.#move(t, {
+      return {
         p: V(mid.x + Math.cos(a) * r * 1.5, 0.2, mid.z + Math.sin(a) * r),
         q: new T.Quaternion().setFromAxisAngle(UP, i * 1.7).multiply(down), s: 0.8,
-      }, { dur: 420, delay: i * 5, arc: 0.4 });
-    }));
+      };
+    };
+    const mixed = () => all.map((t) => [Math.random(), t]).sort((x, y) => x[0] - y[0]).map(([, t]) => t);
+    await Promise.all(mixed().map((t, i) => this.#move(t, heap(i), { dur: 420, delay: i * 5, arc: 0.4 })));
+    // Face down they all look alike, so swapping them unseen is what keeps anyone from following a
+    // tile they saw last round into a new hand.
+    this.#faces();
+    mixed().forEach((t, i) => this.#move(t, heap(i), { instant: true }));
     this.on.sound?.('shuffle');
     this.hand = [...hand];
     racks.forEach((r, i) => { if (r) this.racks[i].tiles = [...r.tiles]; });
     this.yard = [...yard];
+    this.#faces();
     let k = 0;
     const jobs = [];
     const go = (tile, target) => jobs.push(this.#move(tile, target, { dur: 480, delay: (k++) * 22, arc: 1.1 }));
@@ -392,6 +400,14 @@ export class Table3D {
     this.#placeRacks(go);
     this.#placeYard(go);
     await Promise.all(jobs);
+  }
+
+  /** Draws only the faces a player may see: your hand, the chain and opened hands. */
+  #faces() {
+    const { hand, chain, racks } = this;
+    const open = new Set([...hand, chain.first, ...chain.left, ...chain.right, ...racks.flatMap((r) => (r?.open ? r.tiles : []))]);
+    this.tiles.forEach((m, i) => { m.children[1].visible = open.has(i); });
+    this.wake();
   }
 
   async play(tile, side, rackIndex) {
@@ -402,6 +418,7 @@ export class Table3D {
     this.picked = this.hot = this.drag = null;
     this.playable = new Map();
     this.showGhosts(null);
+    this.#faces();
     const jobs = [];
     this.#placeChain((t, target) => jobs.push(t === tile
       ? this.#move(t, target, { dur: rackIndex == null ? 300 : 460, arc: 1.2, drop: true })
@@ -416,6 +433,7 @@ export class Table3D {
     for (const t of tiles) {
       this.yard.splice(this.yard.indexOf(t), 1);
       (rackIndex == null ? this.hand : this.racks[rackIndex].tiles).push(t);
+      this.#faces();
       this.on.sound?.('draw');
       await this.arrange(false, { dur: 300, arc: 0 });
     }
@@ -423,6 +441,7 @@ export class Table3D {
 
   reveal() {
     this.racks.forEach((r) => r && (r.open = true));
+    this.#faces();
     this.showGhosts(null);
     return this.arrange(false, { dur: 520, arc: 0.6 });
   }
