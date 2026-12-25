@@ -3,7 +3,7 @@ name = "domino-ppo"
 version = "1.0.0"
 description = "Domino AI trained by self-play PPO, with a browser game to play against it"
 requires-python = ">=3.10"
-dependencies = ["torch>=2.2", "numpy"]
+dependencies = ["torch>=2.3", "numpy"]
 
 [tool.setuptools]
 packages = ["domino"]
