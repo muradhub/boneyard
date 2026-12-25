@@ -66,3 +66,14 @@ Profile of one iteration first: PPO update 70.6%, engine 15.9%, views and encodi
 | 2 | Send the input layer through the same kernel | The sparse loop took 62 of 176 microseconds | Accept | One code path instead of two |
 | 3 | Blocked JavaScript loop, 64-bit weights, skipping zeros, legal logits only, fewer allocations | Each measured or estimated at 0 to 4% | Reject | Agree with the agent |
 | 4 | More imagined deals make Master stronger | 232 deals: +3.94 points per deal against the plain network, 1,568 deals: +5.61. The gap is about one standard error | See below | The agent's setup did not match the game: Master was capped at 48 imagined deals, so the speed alone would have changed nothing. Tested separately |
+
+## Wave 3: learning faster
+
+### astra (GPT-6.3 Astra, medium): the learning signal
+
+Scores are average utility per round over all 12 modes against the rule-based club player, 2,048 duplicate deals per mode.
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Leave forced moves out of the policy update | 41% of decisions have a single legal move. They teach the policy nothing, but their results shifted and scaled the signal of every real choice. At 6M decisions +0.005 and +0.009 (two seeds); at 20M, a fresh seed, 0.042 to 0.058 (+0.016) and +0.012 head to head, ahead in 11 of 12 modes | Accept | Same sign on all three seeds, and larger in the longer run. The tile-reading loss got slightly worse (0.993 to 1.009), which the agent reported itself. Only one seed at 20M, so the size of the gain is uncertain |
+| 2 | Early bonus for moves that score, shed pips and keep suits | +0.002 and +0.005 at 6M, faster loss of exploration | Reject | Within noise, and it teaches human rules of thumb the AI should find or beat by itself |

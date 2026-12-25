@@ -2,7 +2,7 @@ import torch
 
 from domino.bots import random_bot
 from domino.env import DominoEnv
-from domino.ppo import Config, Trainer, per_player_gae, read_targets
+from domino.ppo import Config, Trainer, choice_advantages, per_player_gae, read_targets
 from domino.obs import unseen_tiles
 
 
@@ -56,6 +56,21 @@ def test_read_targets_name_the_final_holder():
         held = hands[t, b, :, k].nonzero().flatten().tolist()
         if held:
             assert int(label[t, b, k]) == (held[0] - int(cur[t, b])) % int(n[t, b]) - 1
+
+
+def test_choice_advantages_ignore_forced_returns():
+    legal = torch.tensor([[True, True], [True, False], [True, True]])
+    adv = torch.tensor([1., 1000., 3.])
+    a, count = choice_advantages(adv, legal)
+    assert count == 2
+    torch.testing.assert_close(a, torch.tensor([-1., 0., 1.]) / 2**0.5)
+
+    # With one or zero choices the centered signal is zero and division stays safe.
+    for row in (0, 2):
+        legal[row, 1] = False
+        a, count = choice_advantages(adv, legal)
+        assert count == 1
+        assert torch.equal(a, torch.zeros_like(a))
 
 
 def test_trainer_round_trip(tmp_path):

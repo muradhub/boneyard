@@ -100,6 +100,16 @@ def read_targets(owners, cur, n, unseen):
     return torch.where(unseen & (owners >= 0), label, -100)
 
 
+def choice_advantages(adv, legal):
+    """Standardize over decisions with a choice and zero forced moves."""
+    choice = legal.sum(-1) > 1
+    count = choice.sum().clamp(min=1)
+    mean = (adv * choice).sum() / count
+    centered = (adv - mean) * choice
+    std = (centered.square().sum() / (count - 1).clamp(min=1)).sqrt()
+    return centered / (std + 1e-8), count
+
+
 class Trainer:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -198,10 +208,9 @@ class Trainer:
                 if kl > c.target_kl:
                     stop = True
                     break
-                a = adv[mb]
-                a = (a - a.mean()) / (a.std() + 1e-8)
-                pi_loss = -torch.min(a * ratio, a * ratio.clamp(1 - c.clip, 1 + c.clip)).mean()
-                entropy = -(logp_all.exp() * logp_all.masked_fill(~legal, 0)).sum(-1).mean()
+                a, choices = choice_advantages(adv[mb], legal)
+                pi_loss = -torch.min(a * ratio, a * ratio.clamp(1 - c.clip, 1 + c.clip)).sum() / choices
+                entropy = -(logp_all.exp() * logp_all.masked_fill(~legal, 0)).sum() / choices
                 v_loss = F.mse_loss(value, ret[mb])
                 targets = label[mb].flatten()
                 read_loss = F.cross_entropy(read.flatten(0, 1), targets, reduction="sum")
