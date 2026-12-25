@@ -98,7 +98,7 @@ Scores are average utility per round over all 12 modes against the rule-based cl
 | 1 | Shorter credit assignment, λ 0.95 to 0.7 | The value network explains only about 0.3 of the results, the rest is luck of the deal, so long traces are mostly noise. 0.85 beat 0.95 by +0.014, 0.7 beat 0.85 by +0.024, on both seeds each time | Accept | The largest single gain from settings |
 | 2 | Minibatch 16,384 to 4,096 | Updates used a tenth of the allowed policy change. +0.027, both seeds. 2,048 added nothing | Accept | |
 | 3 | Learning rate 5e-4 to 2e-3 | +0.014 over 1e-3 at 6M, level with it at 20M, better tile reading (0.993 against 1.003) | Accept | |
-| | *All three together at 20M* | *0.051 to 0.086 against club, +0.035 head to head* | | *About 6M to 7M decisions now reach what took 20M* |
+| | *All three together at 20M* | *0.051 to 0.086 against club, +0.035 head to head* | | *About 7M decisions now reach what took 20M* |
 | 4 | Six epochs instead of three | +0.011 with the old settings, -0.019 with the new ones, and nearly twice the cost | Reject | A good example of why combinations need testing |
 | 5 | Horizon 16 or 128, entropy 0.01 or 0.05, clip 0.3 | All within seed noise or worse | Reject | |
 | 6 | Value loss weight 1.0 | +0.004 to +0.006 | Reject | Too small to separate from noise |
