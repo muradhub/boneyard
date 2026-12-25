@@ -165,3 +165,77 @@ Found by the lead while checking point 7, all on the screen rather than in the A
 - After a round the open tiles slid into the shuffle and on to their new owners, so a known tile could be followed into a new hand. They are now swapped unseen while face down.
 - One in 28 tiles dealt to a side seat turned its face towards the camera for a moment. Faces a player may not see are no longer drawn at all, which also saves about 20 draw calls.
 
+## Wave 5: smooth on a weak laptop
+
+A player found the animations laggy on this machine: a 15 W laptop, Intel Iris Plus graphics, a 1920x1080 window. Four Claude Sonnet 5.6 agents looked at one side each while the lead worked on the drawing loop. Times are per frame at that size. 60 frames a second leave 16.7 ms for everything.
+
+Before and after, measured in turns, two runs each, same machine and window:
+
+| | Before | After |
+|---|---|---|
+| Late frames while tiles are played | 5%, 3% | 0%, 0% |
+| Late frames while the player thinks | 22%, 20% | 0%, 0% |
+| Longest frame while tiles are played | 36, 50 ms | 17, 17 ms |
+| Longest frame of the deal | 50, 50 ms | 34, 34 ms |
+| Drawing one frame with a tile moving | 10.1, 10.6 ms | 6.6, 7.4 ms |
+| Page script per frame, thinking | 3.2, 3.1 ms | 0.2, 0.2 ms |
+| Frames drawn per second, thinking | 60 | 12 |
+| Triangles | 48,770 | 15,732 |
+
+The picture is the same to the eye at noon and in the evening. What is left is one missed frame at the start of a deal. Not measured: a real phone. A phone-sized window on this laptop holds 60 as well.
+
+### Lead: draw only what changed
+
+| # | Change | Reasoning | Result |
+|---|---|---|---|
+| 1 | Draw a frame only when something on it changed | The full table was drawn 60 times a second even while the player was thinking | With nothing moving, only the swaying leaves ask for a new frame, 12 times a second |
+| 2 | Redraw the shadows only when a tile that casts one has moved | The shadow pass cost about 3 ms of every frame | Free while the table is still |
+| 3 | Do not draw faces nobody may see | Found in the audit above | About 20 fewer draw calls |
+| 4 | Tiles that fly start gently | perf-4 measured that they began at three times their average speed, up to 250 px from one frame to the next, and left the choice open | Same duration, easier to follow by eye |
+
+### perf-1 (Claude Sonnet 5.6): what each pixel and triangle costs
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Shadow map of 1024 instead of 2048, half the blur radius | The soft edge keeps its width on the table. Saves 2.0 ms, at most 0.044% of pixels visibly differ | Accept | perf-3 proposed the same on its own |
+| 2 | Light the table as a matt surface | It fills the screen and has no visible shine. Saves about 1 ms; one run said 3.4 and the agent did not trust it | Accept | It changes a shader inside three.js by name, so it has to be checked when that library is updated |
+| 3 | Draw the table after the tiles | Pixels under tiles were lit twice. Identical picture | Accept | Free |
+| 4 | Two rounding steps on tile edges instead of four | A third of the triangles, 0.1 to 0.5 ms | Accept | Only the edges differ, and I cannot see it |
+| 5 | Turn off edge smoothing | The only way it found to 5 ms a frame, but tile edges turn into stairs | Reject | The frame rate holds without it |
+| 6 | Simpler tile materials, no surroundings map, no clearcoat | Small or no savings; the stone look goes or the picture darkens | Reject | The agent advised against them too |
+
+### perf-2 (Claude Sonnet 5.6): long frames
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Put the leaf shade together on the graphics card | Sending the drawn leaves over cost 6 to 7 ms, 20 times a second. Now 0.2 to 0.4 ms, and at most 3 of 255 brightness steps differ | Accept | The main cause of the lag, and my own design. It needs three more parts of three.js; I rebuilt that file from source and got the agent's file byte for byte |
+| 2 | Prepare every shader before the game starts, and do not ask for shader logs | Chrome stood still for 90 to 133 ms the first time a yellow tab or a drop target appeared | Accept | Hovering: worst frame 133 to 19 ms. I also send all textures over in advance |
+| 3 | Do not paint the tile set twice at start-up | 57 pictures were drawn twice | Accept | |
+| 4 | Restore the leaves if the browser takes the graphics card away | They exist only there | Accept | The agent noted that the surroundings map has the same weakness, so I restore that too |
+| 5 | Wait two frames between the menu and the first deal | The browser draws the buttons in the middle of the deal. The agent only mentioned it | Accept | Together with 2: longest frame of the deal from 67 to 33 ms in single runs |
+| 6 | Memory clean-up, picking under the pointer, page layout, the AI's thread | Measured, and none of them causes a long frame | No change | Useful to know |
+
+### perf-3 (Claude Sonnet 5.6): fitting the machine
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Half-size leaf picture without mipmaps | 5.5 to 7.2 ms down to about 2.2 | Replaced | perf-2's version costs a tenth of that |
+| 2 | Leaves hold still while tiles move | Nobody watches both | Replaced | Not needed at 0.3 ms |
+| 3 | Resolution that follows the machine | Judges real frame gaps, changes only between moves, needs two bad moves in a row, and takes a step back if it did not help. Five tests | Accept | Never needed on this laptop now. Tested with a simulated load, not on a slow phone |
+| 4 | At most 1.75 pixels per point instead of 2 | A phone-sized window costs 6.0 instead of 7.9 ms and is hard to tell apart | Accept | |
+| 5 | A graphics setting: Auto, High, Light | Auto cannot feel heat or an emptying battery | Accept | The agent only sketched it; I built it |
+| 6 | Sharp at rest, softer while moving | Every switch costs 8 to 14 ms and the picture snaps | Reject | The agent advised against it too |
+
+### perf-4 (Claude Sonnet 5.6): how it feels
+
+None of these saves time. They make the same frames feel better.
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | A dragged tile follows the pointer by time | It moved once per mouse event, so after a quick flick it stopped 198 px behind. Now 0 | Accept | Real bug of mine |
+| 2 | Keep a raised tile raised at its lower edge | Lifting took it from under the pointer, so it dropped and rose again: 35 to 39 times in 40 small moves. Now 0 | Accept | Real bug of mine |
+| 3 | Click when the tile lands | The sound waited for the whole chain and came 80 to 150 ms late. Now 1 to 2 ms | Accept | |
+| 4 | A busy page must not swallow the start of a move | After a 200 ms pause the first step was 89 px instead of 33 | Accept | |
+| 5 | Do not restart a move that is already heading to the same place | It changed speed in mid-air, and the next step began too early | Accept | |
+| 6 | Deal fewer tiles at once | Every frame draws all tiles anyway | Reject | The agent advised against it too |
+

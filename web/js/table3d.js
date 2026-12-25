@@ -10,12 +10,27 @@ const THICK = 0.4, UP = V(0, 1, 0);
 // Just enough shine to look like stone. The faces take less than the rims: a reflection there washes out pips.
 const POLISH = { clearcoat: 0.25, clearcoatRoughness: 0.3, specularIntensity: 0.4 };
 const FACE_POLISH = { clearcoat: 0.06, clearcoatRoughness: 0.3, specularIntensity: 0.22 };
-const ease = (t) => 1 - (1 - t) ** 3;
+const quick = (t) => 1 - (1 - t) ** 3; // sliding: answers at once
+const fly = (t) => t * t * (3 - 2 * t); // through the air: starts gently, so that it can be followed by eye
 
 const LIGHT = {
   noon: { sun: '#fff0d2', power: 3.05, sky: '#c4dcec', ground: '#b9c4b4', fill: 0.62, env: 0.3, back: '#d7e0d9', pos: [-8, 25, -7], angle: 0.6 },
   evening: { sun: '#ffb45e', power: 5.0, sky: '#39517e', ground: '#1f2a3d', fill: 0.75, env: 0.16, back: '#131c2b', pos: [3, 17, -5], angle: 0.6 },
 };
+
+/** The table fills the window and has no visible shine, so it is lit as a matt surface, which costs far less.
+ *  Lights, shadows and surroundings stay the same. Leans on names inside vendor/three.js: check it after an update. */
+function matt(material) {
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = '#undef STANDARD\nconst float specularStrength = 1.0;\n' + shader.fragmentShader
+      .replace('#define STANDARD', '#define LAMBERT')
+      .replace('varying vec3 vViewPosition;', '') // the Lambert part declares it too
+      .replace('#include <lights_physical_pars_fragment>', '#include <lights_lambert_pars_fragment>')
+      .replace('#include <lights_physical_fragment>', '#include <lights_lambert_fragment>');
+  };
+  material.customProgramCacheKey = () => 'matt';
+  return material;
+}
 
 function basis(x, y) {
   return new T.Quaternion().setFromRotationMatrix(
@@ -32,13 +47,21 @@ export class Table3D {
     r.shadowMap.type = T.PCFShadowMap;
     r.shadowMap.autoUpdate = false; // #frame asks for new shadows when a tile that casts one has moved
     r.toneMapping = T.NeutralToneMapping;
+    r.debug.checkShaderErrors = false; // asking for the logs blocks until a shader has compiled
     this.scene = new T.Scene();
-    const pm = new T.PMREMGenerator(r);
-    this.scene.environment = pm.fromScene(new T.RoomEnvironment(), 0.04).texture;
     this.camera = new T.PerspectiveCamera(30, 1, 1, 120);
 
     this.sky = new T.HemisphereLight();
     this.shade = new LeafShade();
+    // Both live only on the graphics card, so they are made again if the browser takes it away for a while.
+    const light = () => {
+      this.scene.environment = new T.PMREMGenerator(r).fromScene(new T.RoomEnvironment(), 0.04).texture;
+      this.shade.draw(r, 0);
+      r.shadowMap.needsUpdate = true;
+      this.wake();
+    };
+    light();
+    el.addEventListener('webglcontextrestored', light);
     this.sun = new T.SpotLight();
     Object.assign(this.sun, { decay: 0, penumbra: 0.7, castShadow: true, map: this.shade.map });
     this.sun.shadow.mapSize.set(1024, 1024);
@@ -51,13 +74,14 @@ export class Table3D {
 
     const aniso = r.capabilities.getMaxAnisotropy();
     const top = new T.Mesh(new T.PlaneGeometry(90, 90),
-      new T.MeshStandardMaterial({ map: terrazzo(aniso), roughness: 0.62 }));
+      matt(new T.MeshStandardMaterial({ map: terrazzo(aniso) })));
     top.rotation.x = -Math.PI / 2;
     top.receiveShadow = true;
+    top.renderOrder = 1; // after the tiles, so that nothing is lit twice
     this.table = top;
     this.scene.add(top);
 
-    const body = new T.RoundedBoxGeometry(1.96, THICK, 0.96, 4, 0.075);
+    const body = new T.RoundedBoxGeometry(1.96, THICK, 0.96, 2, 0.075);
     const { position: at, uv, normal } = body.attributes;
     for (let i = 0; i < at.count; i++) uv.setXY(i, at.getX(i) / 1.96 + 0.5, at.getZ(i) / 0.96 + 0.5);
     body.setAttribute('color', normal.clone()); // painted by setTiles
@@ -122,10 +146,12 @@ export class Table3D {
     this.gov = new Governor(level);
     this.graphics = 'auto';
     this.streak = 0; // frames in a row with something moving
+    this.drawn = 0;
     this.setTiles('ebony');
     this.setTime('noon');
     this.resize();
     this.#pointer();
+    this.#warm();
     let last = 0;
     r.setAnimationLoop((now) => {
       if (document.hidden) return;
@@ -133,7 +159,6 @@ export class Table3D {
       this.#frame(now, Math.min(50, now - last));
       last = now;
     });
-    el.addEventListener('webglcontextrestored', () => this.wake());
   }
 
   /** Frames are drawn only when something changed; whatever changes the picture without moving a tile calls this. */
@@ -144,6 +169,8 @@ export class Table3D {
   // ---------------------------------------------------------------- looks
   setTiles(name) {
     const set = TILE_SETS[name] ?? TILE_SETS.ebony;
+    if (set === this.set) return;
+    this.set = set;
     const aniso = this.renderer.capabilities.getMaxAnisotropy();
     this.bodyMat.map?.dispose();
     Object.assign(this.bodyMat, { map: tileBack(set, aniso), roughness: set.rough });
@@ -159,7 +186,25 @@ export class Table3D {
       m.normalMap?.dispose();
       Object.assign(m, f, { roughness: set.rough });
       m.needsUpdate = true;
+      // Now, rather than when the tile is first turned over.
+      this.renderer.initTexture(m.map);
+      this.renderer.initTexture(m.normalMap);
     });
+    this.wake();
+  }
+
+  /** Draws everything once, hidden things too, so that no shader is first needed in the middle of a move. */
+  #warm() {
+    const was = [];
+    this.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      was.push([o, o.visible, o.frustumCulled]);
+      o.visible = true;
+      o.frustumCulled = false;
+    });
+    this.renderer.render(this.scene, this.camera); // no tile is on the table yet, and the first frame replaces it
+    for (const [o, visible, frustumCulled] of was) Object.assign(o, { visible, frustumCulled });
+    this.renderer.shadowMap.needsUpdate = true;
     this.wake();
   }
 
@@ -352,9 +397,11 @@ export class Table3D {
       // Narrower windows (tablets) would cut the pile off at the edge.
       if (!this.shift) c.x = Math.max(c.x, this.at(-1, y).x + 1.7);
     }
+    // A row lower when someone sits on the left, or the pile looks like the end of their hand.
+    const above = this.portrait ? 0.5 : this.racks.some((r) => r?.where === 'left') ? 0 : 1;
     this.yard.forEach((tile, i) => {
       const x = (i % per) - (per - 1) / 2, z = Math.floor(i / per);
-      const p = V(c.x + x * s * 1.1, (THICK / 2) * s, c.z + (z - (this.portrait ? 0.5 : 1)) * s * 2.12);
+      const p = V(c.x + x * s * 1.1, (THICK / 2) * s, c.z + (z - above) * s * 2.12);
       // Crooked by place, not by tile: a tilt that belonged to the tile would give it away.
       const wob = new T.Quaternion().setFromAxisAngle(UP, Math.sin(i * 7.3) * 0.05);
       go(tile, { p, q: wob.multiply(flat), s });
@@ -435,13 +482,12 @@ export class Table3D {
     this.showGhosts(null);
     this.#faces();
     const jobs = [];
-    this.#placeChain((t, target) => jobs.push(t === tile
-      ? this.#move(t, target, { dur: rackIndex == null ? 300 : 460, arc: 1.2, drop: true })
+    this.#placeChain((t, target) => jobs.push(t === tile // clicks as it lands, not when the whole chain has settled
+      ? this.#move(t, target, { dur: rackIndex == null ? 300 : 460, arc: 1.2 }).then(() => this.on.sound?.('place'))
       : this.#move(t, target, { dur: 380, arc: 0 })));
     this.#placeHand((t, target) => this.#move(t, target, { dur: 300, arc: 0 }));
     this.#placeRacks((t, target) => this.#move(t, target, { dur: 300, arc: 0 }));
     await Promise.all(jobs);
-    this.on.sound?.('place');
   }
 
   async draw(tiles, rackIndex) {
@@ -524,6 +570,13 @@ export class Table3D {
     return hits.length ? hits[0].object.parent.userData.tile : null;
   }
 
+  /** The hand tile under the pointer. A raised tile still counts just below itself: otherwise lifting
+   *  it would take it from under the pointer, and it would drop and rise over and over. */
+  #under(nx, ny) {
+    const t = this.#hitHand(nx, ny);
+    return t == null && this.hot != null && this.#hitHand(nx, ny + 0.08) === this.hot ? this.hot : t;
+  }
+
   #pointer() {
     const el = this.el;
     const ndc = (e) => [(e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2];
@@ -534,24 +587,17 @@ export class Table3D {
         this.showGhosts(this.drag);
       }
       if (this.drag != null) {
-        const m = this.tiles[this.drag], p = this.at(x, y, 1.3);
-        m.userData.move = null;
-        m.position.lerp(p, 0.55);
-        m.quaternion.slerp(new T.Quaternion(), 0.25);
-        const s = T.MathUtils.lerp(m.scale.x, this.view.scale * 1.08, 0.25);
-        m.scale.setScalar(s);
+        this.dragAt = this.at(x, y, 1.3); // #follow takes the tile there
         this.near = this.#nearGhost(x, y, 2.6);
-        this.wake();
-        this.renderer.shadowMap.needsUpdate = true;
         return;
       }
       if (e.pointerType === 'touch') return;
-      const t = this.#hitHand(x, y), ok = t != null && this.playable.has(t);
+      const t = this.#under(x, y), ok = t != null && this.playable.has(t);
       el.style.cursor = ok || this.#nearGhost(x, y, this.view.scale) != null ? 'pointer' : '';
       if (this.picked == null || ok) this.focusTile(ok ? t : null);
     });
     el.addEventListener('pointerdown', (e) => {
-      const [x, y] = ndc(e), t = this.#hitHand(x, y);
+      const [x, y] = ndc(e), t = this.#under(x, y);
       if (t != null && this.playable.has(t)) {
         this.press = { tile: t, x: e.clientX, y: e.clientY };
         el.setPointerCapture(e.pointerId);
@@ -580,8 +626,12 @@ export class Table3D {
   }
 
   // ---------------------------------------------------------------- motion
-  #move(tile, { p, q, s }, { instant = false, dur = 420, delay = 0, arc = 0.5, drop = false, hop = false } = {}) {
+  #move(tile, { p, q, s }, { instant = false, dur = 420, delay = 0, arc = 0.5, hop = false } = {}) {
     const m = this.tiles[tile], old = m.userData.move;
+    // Already on its way there: carry on, rather than start again from mid-air.
+    if (old && !instant && !hop && !old.hop && old.p.equals(p) && old.s === s && old.q.angleTo(q) < 1e-3) {
+      return new Promise((done) => { const first = old.done; old.done = () => { first(); done(); }; });
+    }
     old?.done();
     if (instant || document.hidden) {
       m.position.copy(p);
@@ -599,7 +649,7 @@ export class Table3D {
     if (this.calm) [arc, delay] = [0, 0];
     return new Promise((done) => {
       m.userData.move = {
-        p0: m.position.clone(), q0: m.quaternion.clone(), s0: m.scale.x, p, q, s, arc, drop, done,
+        p0: m.position.clone(), q0: m.quaternion.clone(), s0: m.scale.x, p, q, s, arc, hop, done, fresh: true,
         t: -delay / this.speed, dur: (this.calm ? Math.min(dur, 160) : dur) / this.speed,
       };
     });
@@ -636,6 +686,17 @@ export class Table3D {
     patch.needsUpdate = true;
   }
 
+  /** Eases the dragged tile to the pointer, equally fast however often either of them updates. */
+  #follow(dt) {
+    const m = this.tiles[this.drag], near = 1 - Math.exp(-dt / 21), turn = 1 - Math.exp(-dt / 58);
+    m.userData.move?.done(); // nothing else may pull the tile from your fingers
+    m.userData.move = null;
+    m.position.lerp(this.dragAt, near);
+    m.quaternion.slerp(new T.Quaternion(), turn);
+    m.scale.setScalar(T.MathUtils.lerp(m.scale.x, this.view.scale * 1.08, turn));
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
   /** Samples frame gaps while tiles move; changes the resolution only once they have stopped. */
   #govern(gap) {
     if (this.drag != null || this.tiles.some((m) => m.userData.move)) {
@@ -656,9 +717,11 @@ export class Table3D {
       const k = m.userData.move;
       if (!k) continue;
       moving = true;
-      k.t += dt;
+      // Whatever held up the page before the first frame must not swallow the start of the move.
+      k.t += k.fresh ? Math.min(dt, 17) : dt;
+      k.fresh = false;
       if (k.t < 0) continue;
-      const u = Math.min(1, k.t / k.dur), e = k.drop ? u * u * (3 - 2 * u) : ease(u);
+      const u = Math.min(1, k.t / k.dur), e = (k.arc ? fly : quick)(u);
       m.position.lerpVectors(k.p0, k.p, e);
       m.position.y += Math.sin(Math.PI * e) * k.arc;
       m.quaternion.slerpQuaternions(k.q0, k.q, Math.min(1, e * 1.15));
@@ -669,6 +732,7 @@ export class Table3D {
         k.done();
       }
     }
+    if (this.drag != null) this.#follow(dt);
     for (const g of this.ghosts) {
       if (!g.visible) continue;
       const hot = this.near === g.userData.side;
@@ -676,14 +740,12 @@ export class Table3D {
       g.position.y = hot ? 0.12 : 0.06;
       this.stale ||= !this.calm;
     }
-    // The leaves sway slowly, and hold still while tiles move: nobody watches both.
-    if (!this.calm && !moving && this.graphics !== 'light' && now - (this.shaded ?? 0) > 80) {
-      this.shaded = now;
-      this.shade.draw((this.breeze = (this.breeze ?? 0) + 0.08));
-      this.stale = true;
-    }
-    if (!moving && !this.stale) return;
+    // The leaves sway slowly: with nothing else going on, twelve frames a second are plenty.
+    const breeze = !this.calm && this.graphics !== 'light';
+    if (!moving && !this.stale && !(breeze && now - this.drawn > 80)) return;
     this.stale = false;
+    this.drawn = now;
+    if (breeze) this.shade.draw(this.renderer, now / 1000);
     this.#shade();
     this.renderer.render(this.scene, this.camera);
   }

@@ -405,7 +405,9 @@ function startGame() {
   frameTable();
   table.speed = Number(settings.pace);
   $('#btn-hint').disabled = true;
-  runMatch({ live: true, table: +setup.table, variant: +setup.variant, level: setup.level, target: +setup.target });
+  const options = { live: true, table: +setup.table, variant: +setup.variant, level: setup.level, target: +setup.target };
+  // Two frames for the browser to paint the plates and buttons, so that this does not fall into the deal.
+  requestAnimationFrame(() => requestAnimationFrame(() => runMatch(options)));
 }
 
 function showRecord() {

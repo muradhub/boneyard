@@ -178,13 +178,9 @@ function soften(c, sigma) {
 /** Light falling through a tree, as a small animated stencil for the sun. */
 export class LeafShade {
   constructor() {
-    this.S = 320;
-    // Half size and no mipmaps: it is uploaded while the game runs, and the leaves are a blur anyway.
-    this.el = canvas(this.S / 2, this.S / 2);
-    this.ctx = this.el.getContext('2d');
-    this.ctx.scale(0.5, 0.5);
-    this.layers = [[11, 26, 5], [23, 34, 9], [5, 20, 3]].map(([seed, count, blur]) => {
-      const l = canvas(this.S * 1.5, this.S * 1.5), c = l.getContext('2d'), r = rng(seed);
+    const S = 320;
+    const layers = [[11, 26, 5], [23, 34, 9], [5, 20, 3]].map(([seed, count, blur]) => {
+      const l = canvas(S * 1.5, S * 1.5), c = l.getContext('2d'), r = rng(seed);
       c.strokeStyle = c.fillStyle = '#16302c';
       // Sprigs hang in from the corners so the middle of the table stays bright.
       for (let i = 0; i < count; i++) {
@@ -208,27 +204,44 @@ export class LeafShade {
         }
       }
       soften(c, blur);
-      return l;
+      const t = new T.CanvasTexture(l);
+      Object.assign(t, { flipY: false, generateMipmaps: false, minFilter: T.LinearFilter });
+      return t;
     });
-    this.map = new T.CanvasTexture(this.el);
-    Object.assign(this.map, { colorSpace: T.SRGBColorSpace, generateMipmaps: false, minFilter: T.LinearFilter });
-    this.draw(0);
+    // The leaves are put together on the GPU. Uploading a 2D canvas to an sRGB texture cost milliseconds each time.
+    this.target = new T.WebGLRenderTarget(S, S, { depthBuffer: false });
+    this.map = this.target.texture;
+    this.map.colorSpace = T.SRGBColorSpace;
+    this.pose = layers.map(() => new T.Vector3());
+    const material = new T.ShaderMaterial({
+      uniforms: { a: { value: layers[0] }, b: { value: layers[1] }, c: { value: layers[2] }, pose: { value: this.pose } },
+      depthTest: false,
+      depthWrite: false,
+      vertexShader: 'varying vec2 at; void main() { at = vec2(uv.x, 1.0 - uv.y) * 320.0; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      // Blended as sRGB values, as a canvas would, then made linear for the sRGB target to encode again.
+      fragmentShader: `uniform sampler2D a, b, c; uniform vec3 pose[3]; varying vec2 at;
+        float leaf(sampler2D map, vec3 p) {
+          vec2 q = at - 160.0 - p.xy;
+          return 0.8 * texture2D(map, vec2(cos(p.z) * q.x + sin(p.z) * q.y, cos(p.z) * q.y - sin(p.z) * q.x) / 480.0 + 0.5).a;
+        }
+        void main() {
+          vec3 tone = vec3(22.0, 48.0, 44.0) / 255.0, v = mix(vec3(1.0), tone, leaf(a, pose[0]));
+          v = mix(mix(v, tone, leaf(b, pose[1])), tone, leaf(c, pose[2]));
+          gl_FragColor = vec4(mix(v / 12.92, pow((v + 0.055) / 1.055, vec3(2.4)), step(0.04045, v)), 1.0);
+        }`,
+    });
+    this.quad = new T.Mesh(new T.PlaneGeometry(2, 2), material);
+    this.quad.frustumCulled = false;
+    this.camera = new T.OrthographicCamera();
   }
 
-  draw(t) {
-    const { ctx: c, S } = this;
-    c.globalAlpha = 1;
-    c.fillStyle = '#fff';
-    c.fillRect(0, 0, S, S);
-    c.globalAlpha = 0.8;
-    this.layers.forEach((l, i) => {
+  draw(renderer, t) {
+    this.pose.forEach((p, i) => {
       const w = 0.35 + i * 0.13;
-      c.save();
-      c.translate(S / 2 + Math.sin(t * w + i * 2) * 5, S / 2 + Math.cos(t * w * 0.8 + i) * 4);
-      c.rotate(Math.sin(t * w * 0.6 + i) * 0.03);
-      c.drawImage(l, -l.width / 2, -l.height / 2);
-      c.restore();
+      p.set(Math.sin(t * w + i * 2) * 5, Math.cos(t * w * 0.8 + i) * 4, Math.sin(t * w * 0.6 + i) * 0.03);
     });
-    this.map.needsUpdate = true;
+    renderer.setRenderTarget(this.target);
+    renderer.render(this.quad, this.camera);
+    renderer.setRenderTarget(null);
   }
 }
