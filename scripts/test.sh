@@ -8,7 +8,7 @@ for f in tests/test_*.py; do
   pids+=($!); names+=("$(basename "$f")")
 done
 if ls web/tests/*.test.js >/dev/null 2>&1; then
-  node --test web/tests/*.test.js >"$logs/web.log" 2>&1 &
+  node --test --test-reporter=tap web/tests/*.test.js >"$logs/web.log" 2>&1 &
   pids+=($!); names+=(web)
 fi
 fail=0
