@@ -117,6 +117,16 @@ Two seeds at 6M decisions, then a fresh seed at 20M. Every arm used sonnet-b's b
 | 3 | Wider and shallower, 448 x 2 | Same speed in the browser | Not tested | The agent ran out of GPU time, so there is no strength number |
 | 4 | Narrower and deeper, 320 x 5 | 29 to 43% slower per move | Reject | Master's search would pay for it on every playout |
 
+### Last screen, everything merged
+
+Run by the lead: 6M decisions, two seeds. Current setup: +0.073 and +0.072 against the club player. The setup before any agent worked on it needed 52M decisions for +0.070.
+
+| Variant | Against club | Head to head | Decision |
+|---|---|---|---|
+| λ 0.5 instead of 0.7 | +0.079, +0.084 | +0.003, +0.005 | Keep 0.7: under the 0.01 noise limit, and 0.7 was confirmed at 20M |
+| Learning rate 1e-3 instead of 2e-3 | +0.078, +0.074 | -0.002, -0.003 | Keep 2e-3 |
+| Network 512 wide instead of 384 | +0.080, +0.072 | -0.001, -0.003 | Keep 384: no gain at this length, and slower in the browser |
+
 ## Wave 4: finish
 
 ### sonnet-c (Claude Sonnet 5.6): second visual and phone pass
