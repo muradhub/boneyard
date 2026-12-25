@@ -5,7 +5,7 @@ import json
 import torch
 
 from .bots import BOTS, net_policy
-from .env import DominoEnv
+from .env import DominoEnv, View
 from .tiles import MODE_NAMES, NUM_MODES, TABLE_SEATS, TEAMS
 
 
@@ -19,6 +19,21 @@ def _seat_plan(mode, B, device):
     return mine & (seats < TABLE_SEATS[table]), k
 
 
+def _bot_generators(device, seed):
+    return tuple(torch.Generator(device=device).manual_seed(seed ^ salt)
+                 for salt in (0x13579BDF, 0x2468ACE0))
+
+
+def _actions(view, live, candidate_turn, cand, rival, generators):
+    # Finished tables still advance in the engine, but need no policy calls.
+    action = view.legal.long().argmax(1)
+    for mask, bot, gen in zip((candidate_turn, ~candidate_turn), (cand, rival), generators):
+        rows = (live & mask).nonzero().flatten()
+        if rows.numel():
+            action[rows] = bot(View(*(x[rows] for x in view)), gen)
+    return action
+
+
 @torch.no_grad()
 def play_rounds(cand, rival, mode, deals=1024, device="cpu", seed=0):
     """Average utility and win share of `cand` against tables full of `rival`.
@@ -28,6 +43,7 @@ def play_rounds(cand, rival, mode, deals=1024, device="cpu", seed=0):
     k = 2 if mode % 4 == TEAMS else TABLE_SEATS[mode % 4]
     B = deals * k
     env = DominoEnv(B, device, seed=seed)
+    generators = _bot_generators(device, seed)
     n = TABLE_SEATS[mode % 4]
     deck = torch.rand(deals, 28, device=device, generator=env.gen).argsort(-1)
     start = torch.randint(0, n, (deals,), device=device, generator=env.gen)
@@ -40,7 +56,7 @@ def play_rounds(cand, rival, mode, deals=1024, device="cpu", seed=0):
     seat = mine.int().argmax(1)
     while live.any():
         v = env.view()
-        act = torch.where(mine[i, env.cur], cand(v, env.gen), rival(v, env.gen))
+        act = _actions(v, live, mine[i, env.cur], cand, rival, generators)
         r = env.step(act)
         util += r.reward[i, seat] * live
         w = r.winner
@@ -65,6 +81,7 @@ def play_rounds(cand, rival, mode, deals=1024, device="cpu", seed=0):
 def play_matches(cand, rival, mode, matches=512, target=100, device="cpu", seed=0):
     """Share of full matches (first side to `target` points) won by `cand`."""
     env = DominoEnv(matches, device, seed=seed, modes=[mode], winner_leads=True)
+    generators = _bot_generators(device, seed)
     mine, _ = _seat_plan(mode, matches, device)
     i = torch.arange(matches, device=device)
     score = torch.zeros(matches, 4, device=device)
@@ -73,7 +90,7 @@ def play_matches(cand, rival, mode, matches=512, target=100, device="cpu", seed=
     teams = mode % 4 == TEAMS
     while live.any():
         v = env.view()
-        act = torch.where(mine[i, env.cur], cand(v, env.gen), rival(v, env.gen))
+        act = _actions(v, live, mine[i, env.cur], cand, rival, generators)
         r = env.step(act)
         gain = r.points + r.points[:, [2, 3, 0, 1]] if teams else r.points
         score += gain * live[:, None]

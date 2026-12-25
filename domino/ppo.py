@@ -173,7 +173,8 @@ class Trainer:
         for g in self.opt.param_groups:
             g["lr"] = lr
 
-        stats, count, stop = torch.zeros(5, device=c.device), 0, False
+        stats = torch.zeros(4, device=c.device)
+        kl_sum, count, stop = 0.0, 0, False
         for _ in range(c.epochs):
             perm = keep[torch.randperm(keep.numel(), device=c.device)]
             for mb in perm.split(c.minibatch):
@@ -183,14 +184,22 @@ class Trainer:
                 logits, read = self.policy(obs)
                 logp_all = F.log_softmax(masked_logits(logits, legal), -1)
                 logp = logp_all.gather(1, flat["act"][mb][:, None]).squeeze(1)
-                a = adv[mb]
-                a = (a - a.mean()) / (a.std() + 1e-8)
                 log_ratio = logp - flat["logp"][mb]
                 ratio = log_ratio.exp()
+                with torch.no_grad():
+                    kl = ((ratio - 1) - log_ratio).mean().item()
+                kl_sum += kl
+                if kl > c.target_kl:
+                    stop = True
+                    break
+                a = adv[mb]
+                a = (a - a.mean()) / (a.std() + 1e-8)
                 pi_loss = -torch.min(a * ratio, a * ratio.clamp(1 - c.clip, 1 + c.clip)).mean()
                 entropy = -(logp_all.exp() * logp_all.masked_fill(~legal, 0)).sum(-1).mean()
                 v_loss = F.mse_loss(self.value(obs), ret[mb])
-                read_loss = F.cross_entropy(read.flatten(0, 1), label[mb].flatten())
+                targets = label[mb].flatten()
+                read_loss = F.cross_entropy(read.flatten(0, 1), targets, reduction="sum")
+                read_loss = read_loss / (targets != -100).sum().clamp(min=1)
                 loss = pi_loss - ent_coef * entropy + c.vf_coef * v_loss + c.read_coef * read_loss
                 self.opt.zero_grad(set_to_none=True)
                 loss.backward()
@@ -198,19 +207,21 @@ class Trainer:
                 nn.utils.clip_grad_norm_(self.value.parameters(), c.max_grad_norm)
                 self.opt.step()
                 with torch.no_grad():
-                    kl = ((ratio - 1) - log_ratio).mean()
-                    stats += torch.stack([pi_loss, v_loss, entropy, kl, read_loss])
+                    stats += torch.stack([pi_loss, v_loss, entropy, read_loss])
                     count += 1
                     for p_avg, p in zip(self.avg.parameters(), self.policy.parameters()):
                         p_avg.lerp_(p, 1 - c.ema)
-            if (stats[3] / count).item() > c.target_kl:
+            if stop:
                 break
         self.updates += 1
-        var = ret[keep].var()
-        ev = 1 - (ret[keep] - buf["value"].flatten()[keep]).var() / var
-        names = ["pi_loss", "v_loss", "entropy", "kl", "read_loss"]
-        out = dict(zip(names, (stats / count).tolist()))
-        out.update(explained_var=ev.item(), lr=lr)
+        ev = 0.0
+        if keep.numel() >= 2:
+            var = ret[keep].var()
+            error = (ret[keep] - buf["value"].flatten()[keep]).var()
+            ev = torch.where(var > 0, 1 - error / var, 0.0).item()
+        losses = (stats / max(count, 1)).tolist()
+        out = dict(zip(("pi_loss", "v_loss", "entropy", "read_loss"), losses))
+        out.update(kl=kl_sum / max(count + stop, 1), explained_var=ev, lr=lr)
         return out
 
     def progress(self):
@@ -252,12 +263,15 @@ class Trainer:
         c = self.cfg
         with open(os.path.join(c.out, "config.json"), "w") as f:
             json.dump(asdict(c), f, indent=1)
-        last = time.time()
         while self.progress() < 1.0:
-            stats = self.update(self.collect())
-            now = time.time()
-            self.elapsed += now - last
-            sps = c.num_envs * c.horizon / (now - last)
+            start = time.perf_counter()
+            buf = self.collect()
+            collected = time.perf_counter()
+            self.elapsed += collected - start
+            stats = self.update(buf)
+            finished = time.perf_counter()
+            self.elapsed += finished - collected
+            sps = c.num_envs * c.horizon / (finished - start)
             final = self.progress() >= 1.0
             if self.updates % c.eval_every == 0 or final:
                 ev = self.evaluate()
@@ -270,5 +284,4 @@ class Trainer:
                     + "  ".join(f"{k} {v:+.3f}" for k, v in ev.items())
                     + f"  ent {stats['entropy']:.3f} kl {stats['kl']:.4f} "
                       f"ev {stats['explained_var']:.2f} read {stats['read_loss']:.3f}")
-            last = time.time()
         return self.save("final.pt")

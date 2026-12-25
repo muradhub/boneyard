@@ -126,7 +126,8 @@ class DominoEnv:
             starter = (torch.rand(k, device=d, generator=self.gen) * n).long().clamp(max=3)
             if self.winner_leads and which is not None:
                 lw = self.last_winner[e]
-                starter = torch.where(lw >= 0, lw, self.last_starter[e])
+                lead = torch.where(lw >= 0, lw, self.last_starter[e])
+                starter = torch.where(lead < n, lead, starter)
 
         pos = torch.arange(NUM_TILES, device=d)[None].expand(k, -1)
         dealt = pos < (n * hs)[:, None]

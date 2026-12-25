@@ -65,3 +65,87 @@ def test_trainer_round_trip(tmp_path):
     t = Trainer(cfg)
     t.load(path)
     assert t.updates == 2 and t.steps == 64 * 32 * 2
+
+
+def test_ppo_without_revealed_tiles(tmp_path):
+    cfg = Config(num_envs=4, horizon=2, hidden=16, blocks=1, epochs=1,
+                 device="cpu", out=str(tmp_path))
+    t = Trainer(cfg)
+    buf = t.collect()
+    # Windows with a follow-up decision but no completed round have PPO targets
+    # and no read targets.
+    buf["cur"][1] = buf["cur"][0]
+    buf["done"].zero_()
+    buf["owner"].fill_(-1)
+    stats = t.update(buf)
+    assert stats["read_loss"] == 0
+    assert len(t.opt.state) > 0
+
+
+def test_ppo_stops_before_stepping_on_excess_kl(tmp_path):
+    cfg = Config(num_envs=4, horizon=2, hidden=16, blocks=1, epochs=3,
+                 minibatch=2, target_kl=0.03, device="cpu", out=str(tmp_path))
+    t = Trainer(cfg)
+    buf = t.collect()
+    buf["done"].fill_(True)
+    # Simulate an already drifted policy where every sampled ratio is exp(1).
+    buf["logp"] -= 1
+    before = [p.detach().clone() for p in t.policy.parameters()]
+    stats = t.update(buf)
+    assert stats["kl"] > cfg.target_kl
+    assert not t.opt.state
+    assert all(torch.equal(old, p) for old, p in zip(before, t.policy.parameters()))
+
+
+def test_resume_without_a_checkpoint_says_so(tmp_path, monkeypatch, capsys):
+    import sys
+    from domino.train import main
+
+    monkeypatch.setattr(sys, "argv", ["train", "--resume", "--out", str(tmp_path),
+                                      "--total_steps", "1", "--num_envs", "2", "--horizon", "2",
+                                      "--hidden", "16", "--eval_deals", "2", "--device", "cpu"])
+    main()
+    assert "starting from scratch" in capsys.readouterr().out
+
+
+def test_time_schedule_counts_collection_in_current_update(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from domino import ppo
+
+    cfg = Config(num_envs=4, horizon=2, hidden=16, blocks=1, epochs=1,
+                 max_minutes=1, eval_rivals=(), device="cpu", out=str(tmp_path))
+    t = Trainer(cfg)
+    now = 0.0
+    monkeypatch.setattr(ppo, "time", SimpleNamespace(time=lambda: now, perf_counter=lambda: now))
+    collect = t.collect
+    update = t.update
+    observed = []
+
+    def collect_with_time():
+        nonlocal now
+        now += 30
+        return collect()
+
+    def record(buf):
+        nonlocal now
+        observed.append(t.progress())
+        stats = update(buf)
+        now += 30
+        return stats
+
+    monkeypatch.setattr(t, "collect", collect_with_time)
+    monkeypatch.setattr(t, "update", record)
+    t.train(log=lambda _: None)
+    assert observed == [0.5]
+
+
+def test_ppo_with_no_usable_decisions(tmp_path):
+    import math
+
+    cfg = Config(num_envs=4, horizon=1, hidden=16, blocks=1, device="cpu", out=str(tmp_path))
+    t = Trainer(cfg)
+    buf = t.collect()
+    assert not buf["done"].any()
+    stats = t.update(buf)
+    assert not t.opt.state
+    assert all(math.isfinite(value) for value in stats.values())

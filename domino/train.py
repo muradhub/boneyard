@@ -18,11 +18,14 @@ def main():
     ap.add_argument("--resume", action="store_true", help="continue from OUT/latest.pt")
     args = vars(ap.parse_args())
     resume = args.pop("resume")
-    trainer = Trainer(Config(**{k: v for k, v in args.items() if v is not None}))
-    latest = os.path.join(trainer.cfg.out, "latest.pt")
-    if resume and os.path.exists(latest):
+    cfg = Config(**{k: v for k, v in args.items() if v is not None})
+    latest = os.path.join(cfg.out, "latest.pt")
+    trainer = Trainer(cfg)
+    if resume and os.path.isfile(latest):
         trainer.load(latest)
-        print(f"resumed at {trainer.steps/1e6:.1f}M steps")
+        print(f"resumed at {trainer.steps/1e6:.1f}M steps", flush=True)
+    elif resume:
+        print(f"no checkpoint at {latest}, starting from scratch", flush=True)
     print("saved", trainer.train(log=lambda s: print(s, flush=True)))
 
 

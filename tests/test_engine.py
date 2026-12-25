@@ -5,6 +5,15 @@ from domino.tiles import NUM_MODES, TILES
 from tests.reference import Reference
 
 
+def test_winner_leads_when_the_table_shrinks():
+    env = DominoEnv(1, seed=1, winner_leads=True)
+    env.reset(mode=2, starter=torch.tensor([3]))
+    env.last_winner.fill_(3)
+    env.reset(which=env.idx, mode=0)
+    assert 0 <= env.cur.item() < 2
+    assert env.view().legal.any()
+
+
 def test_matches_reference_rules():
     B = NUM_MODES * 60
     env = DominoEnv(B, seed=3)
