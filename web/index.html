@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Boneyard: dominoes against a self-taught AI</title>
+<meta name="description" content="Play Draw, Block or Fives dominoes, 1v1 up to four players, against an AI that learned by playing itself.">
+<meta name="theme-color" content="#d7e0d9">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='8' y='1' width='16' height='30' rx='4' fill='%231b1d21'/%3E%3Cg fill='%23f3ecd9'%3E%3Ccircle cx='16' cy='8.5' r='2.4'/%3E%3Ccircle cx='12.2' cy='19.8' r='2'/%3E%3Ccircle cx='19.8' cy='27' r='2'/%3E%3Ccircle cx='16' cy='23.4' r='2'/%3E%3C/g%3E%3Cpath d='M10 16h12' stroke='%23ffc21a' stroke-width='1.6'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/gabarito-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body data-screen="menu" data-time="noon">
+<canvas id="table" aria-hidden="true"></canvas>
+
+<main id="menu" aria-labelledby="title">
+  <h1 id="title">Boneyard</h1>
+  <p class="lede">Dominoes against an AI that learned by playing itself. It never sees your tiles.</p>
+  <form id="setup">
+    <fieldset class="pick tables"><legend>Table</legend>
+      <label><input type="radio" name="table" value="0" checked><span>1v1</span></label>
+      <label><input type="radio" name="table" value="1"><span>3 players</span></label>
+      <label><input type="radio" name="table" value="2"><span>4 players</span></label>
+      <label><input type="radio" name="table" value="3"><span>2v2 teams</span></label>
+    </fieldset>
+    <fieldset class="pick"><legend>Rules</legend>
+      <label><input type="radio" name="variant" value="0" checked><span>Draw</span></label>
+      <label><input type="radio" name="variant" value="1"><span>Block</span></label>
+      <label><input type="radio" name="variant" value="2"><span>Fives</span></label>
+      <p class="note" id="rule-note"></p>
+    </fieldset>
+    <fieldset class="pick"><legend>Opponents</legend>
+      <label><input type="radio" name="level" value="rookie"><span>Rookie</span></label>
+      <label><input type="radio" name="level" value="regular"><span>Regular</span></label>
+      <label><input type="radio" name="level" value="shark" checked><span>Shark</span></label>
+      <label><input type="radio" name="level" value="master"><span>Master</span></label>
+      <p class="note" id="level-note"></p>
+    </fieldset>
+    <fieldset class="pick target"><legend>Play to</legend>
+      <label><input type="radio" name="target" value="50"><span>50</span></label>
+      <label><input type="radio" name="target" value="100" checked><span>100</span></label>
+      <label><input type="radio" name="target" value="200"><span>200</span></label>
+    </fieldset>
+    <button class="primary" type="submit">Deal me in</button>
+  </form>
+  <p class="record" id="record"></p>
+</main>
+
+<div id="hud" hidden>
+  <div id="seats"></div>
+  <p id="prompt" role="status"></p>
+  <div id="keys" role="group" aria-label="Your playable tiles"></div>
+  <nav id="tools" aria-label="Game">
+    <button type="button" id="btn-hint" title="Hint (H)"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3Z"/></svg><span>Hint</span></button>
+    <button type="button" id="btn-read" aria-pressed="false" title="What they think you hold (R)"><svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg><span>Their read</span></button>
+    <button type="button" id="btn-leave" title="Leave the match"><svg viewBox="0 0 24 24"><path d="M14 4H6v16h8M10 12h11M17.5 8.5 21 12l-3.5 3.5"/></svg><span>Leave</span></button>
+  </nav>
+  <aside id="read" hidden aria-label="What the AI thinks you hold">
+    <h2></h2>
+    <div class="grid"></div>
+    <p class="note"></p>
+  </aside>
+</div>
+
+<button type="button" id="btn-settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <form method="dialog">
+    <h2 id="settings-title">Settings</h2>
+    <fieldset class="pick"><legend>Time of day</legend>
+      <label><input type="radio" name="time" value="noon"><span>Noon</span></label>
+      <label><input type="radio" name="time" value="evening"><span>Evening</span></label>
+    </fieldset>
+    <fieldset class="pick"><legend>Tiles</legend>
+      <label><input type="radio" name="tiles" value="ebony"><span>Ebony</span></label>
+      <label><input type="radio" name="tiles" value="ivory"><span>Ivory</span></label>
+      <label><input type="radio" name="tiles" value="cobalt"><span>Cobalt</span></label>
+    </fieldset>
+    <fieldset class="pick"><legend>Pace</legend>
+      <label><input type="radio" name="pace" value="1"><span>Relaxed</span></label>
+      <label><input type="radio" name="pace" value="1.6"><span>Brisk</span></label>
+      <label><input type="radio" name="pace" value="3"><span>Fast</span></label>
+    </fieldset>
+    <fieldset class="pick"><legend>Sound</legend>
+      <label><input type="radio" name="sound" value="on"><span>On</span></label>
+      <label><input type="radio" name="sound" value="off"><span>Off</span></label>
+    </fieldset>
+    <button class="primary" value="close">Done</button>
+  </form>
+</dialog>
+
+<section id="result" hidden aria-live="polite">
+  <h2></h2>
+  <p class="why"></p>
+  <ol class="scores"></ol>
+  <p class="note agree"></p>
+  <button class="primary" type="button"></button>
+</section>
+
+<noscript><p class="fatal">Boneyard needs JavaScript to run.</p></noscript>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
