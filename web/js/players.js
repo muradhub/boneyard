@@ -9,8 +9,7 @@ const argmax = (a, ok) => {
   for (let i = 0; i < a.length; i++) if (ok[i] && (best < 0 || a[i] > a[best])) best = i;
   return best;
 };
-const sample = (p, random) => {
-  let u = random();
+const sample = (p, u) => {
   for (let i = 0; i < p.length; i++) if ((u -= p[i]) < 0 && p[i] > 0) return i;
   return argmax(p, p);
 };
@@ -75,65 +74,77 @@ export function tileOdds(v, read) {
 
 const voided = (v, c, t) => c < 3 && TILES[t].some((s) => v.since[c + 1][s] === 0);
 
-/** One greedy deal of the unseen tiles, following the network's read. Values: 1-3 seat, 4 boneyard. */
-function dealOnce(v, odds, random) {
-  const [a0, unseen] = [new Array(28).fill(-1), unseenTiles(v)];
-  const room = [v.counts[1], v.counts[2], v.counts[3], v.boneyard];
+/** Cache the total weight of all legal completions for each remaining capacity vector.
+ *  A deal has weight proportional to the product of its tile-owner odds. */
+function dealer(v, odds) {
+  const unseen = unseenTiles(v);
   const tiles = [];
-  for (let t = 0; t < 28; t++) {
-    if (!unseen[t]) continue;
-    let free = 0;
-    for (let c = 0; c < 4; c++) if (room[c] > 0 && !voided(v, c, t)) free++;
-    tiles.push([free + random() * 0.5, t]);
-  }
-  tiles.sort((x, y) => x[0] - y[0]);
-  for (const [, t] of tiles) {
-    let best = -1, top = -Infinity;
+  for (let t = 0; t < 28; t++) if (unseen[t]) tiles.push(t);
+  const room = [v.counts[1], v.counts[2], v.counts[3], v.boneyard];
+  const stride = [1, 1, 1, 1];
+  for (let c = 1; c < 4; c++) stride[c] = stride[c - 1] * (room[c - 1] + 1);
+  const size = stride[3] * (room[3] + 1);
+  const mass = new Float64Array(size).fill(-1);
+  const paths = new Uint8Array(size);
+  const weights = tiles.map((t) => room.map((_, c) => voided(v, c, t) ? 0 : odds[c][t] + 1e-6));
+  mass[0] = 1;
+  paths[0] = 1;
+  function completions(k, state) {
+    if (mass[state] >= 0) return mass[state];
+    let sum = 0;
     for (let c = 0; c < 4; c++) {
-      if (room[c] <= 0) continue;
-      const g = -Math.log(-Math.log(Math.max(random(), 1e-9)));
-      const s = Math.log(odds[c][t] + 1e-6) + g - (voided(v, c, t) ? 50 : 0);
-      if (s > top) [top, best] = [s, c];
+      const w = weights[k][c];
+      if (!room[c] || !w) continue;
+      room[c]--;
+      const next = state - stride[c];
+      sum += w * completions(k + 1, next);
+      paths[state] = Math.min(2, paths[state] + paths[next]);
+      room[c]++;
     }
-    a0[t] = best + 1;
-    room[best]--;
+    return mass[state] = sum;
   }
-  return a0;
+  if (room.reduce((a, b) => a + b, 0) !== tiles.length || !completions(0, size - 1)) {
+    throw new Error('Public hand counts and voids leave no feasible deal');
+  }
+  function sampleDeal(random) {
+    const owner = new Array(28).fill(-1), left = room.slice();
+    let state = size - 1;
+    for (let k = 0; k < tiles.length; k++) {
+      let u = random() * mass[state], pick = -1;
+      for (let c = 0; c < 4; c++) {
+        if (!left[c] || !weights[k][c]) continue;
+        const w = weights[k][c] * mass[state - stride[c]];
+        if (w <= 0) continue;
+        pick = c;
+        if ((u -= w) < 0) break;
+      }
+      owner[tiles[k]] = pick + 1;
+      left[pick]--;
+      state -= stride[pick];
+    }
+    return owner;
+  }
+  return { sampleDeal, unique: paths[size - 1] === 1 };
 }
 
-/** Deals the unseen tiles at random, following the network's read and every known void. A greedy
- *  deal can run out of seats that are not void for a tile, so it is retried (cheap) until none breaks. */
+/** Deals the unseen tiles at random, following the network's read and every known void. */
 export function imagineDeal(v, odds, random = Math.random) {
-  let best = null, worst = Infinity;
-  for (let k = 0; k < 4 && worst > 0; k++) {
-    const a = dealOnce(v, odds, random);
-    let breaks = 0;
-    a.forEach((c, t) => { if (c > 0 && c < 4 && voided(v, c - 1, t)) breaks++; });
-    if (breaks < worst) [best, worst] = [a, breaks];
-  }
-  return best;
+  return dealer(v, odds).sampleDeal(random);
 }
 
-function imaginedRound(v, owner, random) {
+function imaginedRound(v, owner, yard) {
   const r = Object.create(Round.prototype);
-  const yard = [];
   Object.assign(r, {
     variant: v.variant, table: v.table, n: v.n, cur: 0, nPlayed: v.nPlayed,
     hands: Array.from({ length: v.n }, (_, s) => (s === 0 ? [...v.hand] : [])),
     playedBy: v.playedBy.slice(0, v.n).map((x) => [...x]),
     since: v.since.slice(0, v.n).map((x) => [...x]),
     ends: [...v.ends], endDouble: [...v.endDouble],
-    points: new Array(v.n).fill(0), over: false, winner: -1, blocked: false,
+    points: new Array(v.n).fill(0), over: false, winner: -1, blocked: false, yard: yard.slice(),
   });
   for (let t = 0; t < 28; t++) {
-    if (owner[t] === 4) yard.push(t);
-    else if (owner[t] > 0) r.hands[owner[t]].push(t);
+    if (owner[t] > 0 && owner[t] < 4) r.hands[owner[t]].push(t);
   }
-  for (let i = yard.length - 1; i > 0; i--) {
-    const j = Math.floor(random() * (i + 1));
-    [yard[i], yard[j]] = [yard[j], yard[i]];
-  }
-  r.yard = yard;
   return r;
 }
 
@@ -146,37 +157,78 @@ function payoff(r) {
   return (p[0] - rest / (r.n - 1)) / k;
 }
 
+/** How the strongest level searches: up to this many imagined deals, fewer once the choice is clear. */
+export const MASTER = { worlds: 1536, budgetMs: 1200, adaptive: true };
+
 /**
  * Lookahead: imagine plausible deals, play every candidate move out with the policy, keep
- * the best average. Never uses the real hidden tiles; it is not given them.
+ * the best average. Never uses the real hidden tiles; it is not given them. With `adaptive`,
+ * moves that have fallen clearly behind are dropped and the time goes to the close ones.
  */
-export function lookahead(net, v, { worlds = 48, budgetMs = 1200, prior = 0.15, random = Math.random } = {}) {
+export function lookahead(net, v, {
+  worlds = 48, budgetMs = 1200, prior = 0.15, random = Math.random, adaptive = false,
+} = {}) {
+  const t0 = performance.now();
   const base = consult(net, v);
-  const moves = [];
+  let moves = [];
   for (let i = 0; i < 56; i++) if (base.legal[i]) moves.push(i);
-  if (moves.length < 2) return { ...base, worlds: 0 };
-  const total = new Float64Array(56), x = new Float32Array(286), t0 = performance.now();
+  if (moves.length < 2 || worlds < 1) return { ...base, worlds: 0 };
+  const { sampleDeal, unique } = dealer(v, base.read), x = new Float32Array(286);
+  const total = new Float64Array(56), value = new Float64Array(56), q = new Float64Array(56);
+  const squaredGap = adaptive ? new Float64Array(56 * 56) : null;
+  const bias = Float64Array.from(base.probs, (p) => prior * Math.max(-10, Math.log(p + 1e-9)) / 3);
+  let best = base.action;
   let done = 0;
-  for (; done < worlds && (done < 4 || performance.now() - t0 < budgetMs); done++) {
-    const owner = imagineDeal(v, base.read, random);
+  while (done < worlds && (done === 0 || performance.now() - t0 < budgetMs)) {
+    const owner = sampleDeal(random), yard = [];
+    let exact = adaptive && unique && v.boneyard <= 1;
+    for (let t = 0; t < 28; t++) if (owner[t] === 4) yard.push(t);
+    for (let i = yard.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [yard[i], yard[j]] = [yard[j], yard[i]];
+    }
+    // Reuse the same hidden draw order for every move in this world.
     for (const m of moves) {
-      const r = imaginedRound(v, owner, random);
+      const r = imaginedRound(v, owner, yard);
       let act = m;
       for (;;) {
         r.play(act >> 1, act & 1);
         if (r.over) break;
         const w = r.view(), legal = legalMask(w);
         const only = legal.indexOf(1);
-        act = legal.indexOf(1, only + 1) < 0
-          ? only
-          : sample(softmaxLegal(net.forward(encode(w, x), false).logits, legal), random);
+        if (legal.indexOf(1, only + 1) < 0) {
+          act = only;
+        } else {
+          exact = false;
+          act = sample(softmaxLegal(net.forward(encode(w, x), false).logits, legal), random());
+        }
       }
-      total[m] += payoff(r);
+      value[m] = payoff(r);
+      total[m] += value[m];
+    }
+    done++;
+    best = moves[0];
+    for (const m of moves) {
+      q[m] = total[m] / done + bias[m];
+      if (q[m] > q[best]) best = m;
+    }
+    if (exact) break;
+    if (!adaptive) continue;
+    for (let i = 0; i < moves.length; i++) for (let j = i + 1; j < moves.length; j++) {
+      const a = moves[i], b = moves[j];
+      squaredGap[a * 56 + b] += (value[a] - value[b]) ** 2;
+    }
+    if (done >= 32 && done % 16 === 0) {
+      moves = moves.filter((m) => {
+        if (m === best) return true;
+        const sum = total[best] - total[m];
+        const sq = squaredGap[Math.min(best, m) * 56 + Math.max(best, m)];
+        // Paired standard error with a variance floor for rare outcomes.
+        const se = Math.sqrt(Math.max(0.04, (sq - sum * sum / done) / (done - 1)) / done);
+        return q[best] - q[m] <= 0.04 + 3 * se;
+      });
+      if (moves.length === 1) break;
     }
   }
-  const q = new Float64Array(56);
-  for (const m of moves) {
-    q[m] = total[m] / done + (prior * Math.max(-10, Math.log(base.probs[m] + 1e-9))) / 3;
-  }
-  return { ...base, action: argmax(q, base.legal), worlds: done };
+  return { ...base, action: best, worlds: done };
 }
