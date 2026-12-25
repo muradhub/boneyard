@@ -3,7 +3,7 @@ import torch
 import torch.nn.functional as F
 
 from .env import View, ends_sum
-from .tiles import Tables
+from .tiles import FIVES, Tables
 
 LAYOUT = [
     ("own_hand", 28),
@@ -26,10 +26,64 @@ LAYOUT = [
     ("table", 4),
 ]
 OBS_DIM = sum(n for _, n in LAYOUT)
+OFFSETS = {name: sum(n for _, n in LAYOUT[:i]) for i, (name, _) in enumerate(LAYOUT)}
+ENDS = OFFSETS["ends"]
+MOVE_DIM = 8  # features of the board a move leaves behind
+
+
+def canonical_ends(x):
+    """Order the ends by pip, then by double status."""
+    left, right = x[:, ENDS:ENDS + 14].split(7, dim=-1)
+    doubles = x[:, ENDS + 14:ENDS + 16]
+    a, b = left.argmax(-1), right.argmax(-1)
+    fives = x[:, OFFSETS["variant"] + FIVES].bool()
+    swap = (a > b) | ((a == b) & (doubles[:, 0] > doubles[:, 1]))
+    end_features = torch.cat((right, left, doubles.flip(-1)), -1)
+    canonical = torch.where(swap[:, None], end_features, x[:, ENDS:ENDS + 16])
+    # The engine keeps interchangeable moves on physical side 0.
+    return torch.cat((x[:, :ENDS], canonical, x[:, ENDS + 16:]), -1), swap & ((a != b) | fives)
 
 
 def unseen_tiles(v: View) -> torch.Tensor:
     return ~(v.hand | v.played_by.any(1))
+
+
+def move_features(x):
+    """Public features of each resulting board, zeroed for illegal placements."""
+    t = Tables(x.device)
+    a, b = t.a[None, :, None], t.b[None, :, None]
+    ends_at, double_at = OFFSETS["ends"], OFFSETS["end_double"]
+    ends = x[:, ends_at:double_at].reshape(-1, 2, 7).argmax(-1)[:, None, :]
+    doubles = x[:, double_at:double_at + 2].long()[:, None, :]
+    empty = x[:, OFFSETS["board_empty"]].bool()[:, None, None]
+    fives = x[:, OFFSETS["variant"] + FIVES].bool()[:, None, None]
+    legal = ((ends == a) | (ends == b)) & ~empty
+    same = (ends[..., :1] == ends[..., 1:]) & (
+        ~fives | (doubles[..., :1] == doubles[..., 1:])
+    )
+    left = legal[..., :1] | empty
+    right = legal[..., 1:] & ~same
+    legal = torch.cat((left, right), -1) & x[:, :28, None].bool()
+
+    new = torch.where(empty | (a == ends), b, a)
+    other = torch.where(empty, a, ends.flip(-1)).expand_as(new)
+    double = (a == b).expand_as(new)
+    total = torch.where(empty, a + b, new * (1 + double.long()) + other * (1 + doubles.flip(-1)))
+    points = torch.where(fives & (total % 5 == 0), total, 0)
+    suits_at = OFFSETS["own_suits"]
+    suits = x[:, suits_at:suits_at + 7]
+    used_other = ((other == a) | (other == b)).flatten(1)
+    new, other = new.flatten(1), other.flatten(1)
+    own_new = suits.gather(1, new) - 1 / 7
+    own_other = suits.gather(1, other) - used_other / 7
+    void_at = OFFSETS["void_suit"] + 7
+    next_void = x[:, void_at:void_at + 7]
+    second_void = x[:, void_at + 7:void_at + 14]
+    return torch.stack((
+        new / 6, other / 6, own_new, own_other * (new != other),
+        points.flatten(1) / 24, next_void.gather(1, new) * next_void.gather(1, other),
+        second_void.gather(1, new) * second_void.gather(1, other), double.flatten(1),
+    ), dim=-1) * legal.flatten(1)[..., None]
 
 
 def encode(v: View) -> torch.Tensor:

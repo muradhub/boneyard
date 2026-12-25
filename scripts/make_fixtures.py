@@ -21,6 +21,7 @@ def main():
     torch.manual_seed(0)
     net = PolicyNet(16, 2)
     torch.nn.init.normal_(net.pi.weight)
+    torch.nn.init.normal_(net.move.weight, std=0.25)
     ck = os.path.join(OUT, "tiny.pt")
     torch.save(dict(net=dict(hidden=16, blocks=2), policy=net.state_dict()), ck)
     export(ck, OUT)

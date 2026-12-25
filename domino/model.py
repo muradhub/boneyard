@@ -3,7 +3,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .obs import OBS_DIM
+from .obs import MOVE_DIM, OBS_DIM, canonical_ends, move_features
 from .tiles import NUM_ACTIONS, NUM_TILES
 
 READ_CLASSES = 4  # next seat, second seat, third seat, boneyard
@@ -37,10 +37,17 @@ class PolicyNet(nn.Module):
         self.read = nn.Linear(hidden, NUM_TILES * READ_CLASSES)
         nn.init.orthogonal_(self.pi.weight, 0.01)
         nn.init.zeros_(self.pi.bias)
+        self.move = nn.Linear(hidden, MOVE_DIM)
+        nn.init.zeros_(self.move.weight)
+        nn.init.zeros_(self.move.bias)
 
     def forward(self, obs):
+        obs, swap = canonical_ends(obs)
         h = self.trunk(obs)
-        return self.pi(h), self.read(h).view(-1, NUM_TILES, READ_CLASSES)
+        bias = torch.bmm(move_features(obs), self.move(h).unsqueeze(-1)).squeeze(-1)
+        logits = (self.pi(h) + bias).view(-1, NUM_TILES, 2)
+        physical = torch.where(swap[:, None, None], logits.flip(-1), logits)
+        return physical.flatten(1), self.read(h).view(-1, NUM_TILES, READ_CLASSES)
 
 
 class ValueNet(nn.Module):
@@ -54,7 +61,7 @@ class ValueNet(nn.Module):
         nn.init.zeros_(self.v.bias)
 
     def forward(self, obs):
-        return self.v(self.trunk(obs)).squeeze(-1)
+        return self.v(self.trunk(canonical_ends(obs)[0])).squeeze(-1)
 
 
 def masked_logits(logits, legal):

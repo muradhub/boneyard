@@ -105,6 +105,18 @@ Scores are average utility per round over all 12 modes against the rule-based cl
 
 The agent's long sleeps inside the shared Colab kernel blocked the others for a while. It said so in its report and stopped when told.
 
+### sol-c (GPT-6.2 Sol, medium): inputs and network shape
+
+Two seeds at 6M decisions, then a fresh seed at 20M. Every arm used sonnet-b's better settings (with λ 0.85). Scores against the club player.
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Order the two open ends, so a board and its mirror image are the same position | 85% of positions got a different answer when mirrored. 6M: +0.021 and +0.018, head to head +0.020 and +0.026 | Accept | A symmetry the network no longer has to learn. I added a test for it |
+| 2 | Judge each move by the board it leaves behind: new ends, own tiles that still fit, Fives points, known voids of the next two seats | The flat output had to learn this separately for each of 56 moves. 6M: +0.035 and +0.032 | Accept | The best single idea of the project. All eight features come from the player's own view |
+| | *Both together* | *6M: +0.043 and +0.039. 20M: 0.081 to 0.098, +0.017 head to head, tile reading 1.001 to 0.993* | Accept | *Policy file 0.5% larger, no measurable cost per move in the browser* |
+| 3 | Wider and shallower, 448 x 2 | Same speed in the browser | Not tested | The agent ran out of GPU time, so there is no strength number |
+| 4 | Narrower and deeper, 320 x 5 | 29 to 43% slower per move | Reject | Master's search would pay for it on every playout |
+
 ## Wave 4: finish
 
 ### sonnet-c (Claude Sonnet 5.6): second visual and phone pass

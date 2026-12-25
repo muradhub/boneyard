@@ -1,5 +1,11 @@
 // Forward pass of the trained policy. The dense layers run in a small WebAssembly kernel (f32x4 SIMD)
 // when the browser has one; the plain JS loops are the fallback. Both read the same arena of weights.
+import { FIVES, TILES } from './tiles.js';
+
+// Offsets in the observation assembled by encoder.js.
+const ENDS = 168, DOUBLES = 182, EMPTY = 184;
+const NEXT_VOID = 242, SECOND_VOID = 249, OWN_SUITS = 264, VARIANT = 279;
+
 const half = (h) => {
   const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, f = h & 1023;
   if (e === 0) return s * f * 2 ** -24;
@@ -63,7 +69,7 @@ export class PolicyNet {
     const H = this.hidden, sizes = meta.tensors.map((t) => t.shape.reduce((a, b) => a * b, 1));
     const inW = meta.tensors.find((t) => t.name === 'trunk.inp.weight');
     const C = Math.ceil(inW.shape[1] / 16) * 16; // input width, padded to a multiple of 16
-    const floats = sizes.reduce((a, b) => a + b, 0) + H * C + C + 3 * H + 56 + 112;
+    const floats = sizes.reduce((a, b) => a + b, 0) + H * C + C + 3 * H + 56 + 112 + 8;
     this.useKernel = KERNEL !== null && H % 16 === 0;
     this.mem = this.useKernel ? new WebAssembly.Memory({ initial: Math.ceil((floats * 4) / 65536) }) : null;
     const arena = new Float32Array(this.mem ? this.mem.buffer : floats);
@@ -86,6 +92,7 @@ export class PolicyNet {
     this.tmp = region(H);
     this.logits = region(56);
     this.read = region(112);
+    this.move = region(8);
     this.kernel = this.useKernel ? new WebAssembly.Instance(KERNEL, { env: { mem: this.mem } }).exports.dense : null;
   }
 
@@ -134,10 +141,51 @@ export class PolicyNet {
     for (let i = 0; i < H; i++) if (tmp[i] > 0) h[i] += tmp[i];
   }
 
+  #scoreMoves(x) {
+    const empty = x[EMPTY] === 1, fives = x[VARIANT + FIVES] === 1;
+    const left = empty ? 0 : x.indexOf(1, ENDS) - ENDS;
+    const right = empty ? 0 : x.indexOf(1, ENDS + 7) - ENDS - 7;
+    const ld = x[DOUBLES], rd = x[DOUBLES + 1];
+    const same = left === right && (!fives || ld === rd);
+    const w = this.move;
+    for (let t = 0; t < 28; t++) {
+      if (!x[t]) continue;
+      const [a, b] = TILES[t], dbl = +(a === b);
+      for (let side = 0; side < 2; side++) {
+        const here = side ? right : left, other = empty ? a : side ? left : right;
+        if ((side && (empty || same)) || (!empty && here !== a && here !== b)) continue;
+        const next = empty || here === a ? b : a;
+        const total = empty ? a + b : next * (1 + dbl) + other * (1 + (side ? ld : rd));
+        const pts = fives && total % 5 === 0 ? total : 0;
+        const ownNext = x[OWN_SUITS + next] - 1 / 7;
+        const ownOther = next === other ? 0 : x[OWN_SUITS + other] - +(other === a || other === b) / 7;
+        this.logits[t * 2 + side] +=
+          w[0] * (next / 6) + w[1] * (other / 6) + w[2] * ownNext + w[3] * ownOther +
+          w[4] * (pts / 24) + w[5] * x[NEXT_VOID + next] * x[NEXT_VOID + other] +
+          w[6] * x[SECOND_VOID + next] * x[SECOND_VOID + other] + w[7] * dbl;
+      }
+    }
+  }
+
   /** Returns shared buffers: copy them if you need them after the next call. */
   forward(x, wantRead = true) {
     const { h, xin, hidden: H } = this;
     xin.set(x);
+    let pip = 0;
+    while (pip < 7 && xin[ENDS + pip] === xin[ENDS + 7 + pip]) pip++;
+    const swapEnds = pip < 7 ? xin[ENDS + 7 + pip] === 1 : xin[DOUBLES] > xin[DOUBLES + 1];
+    if (swapEnds) {
+      for (let i = ENDS; i < ENDS + 7; i++) {
+        const a = xin[i];
+        xin[i] = xin[i + 7];
+        xin[i + 7] = a;
+      }
+      const d = xin[DOUBLES];
+      xin[DOUBLES] = xin[DOUBLES + 1];
+      xin[DOUBLES + 1] = d;
+    }
+    // The engine keeps interchangeable moves on physical side 0.
+    const swapAction = swapEnds && (pip < 7 || xin[VARIANT + FIVES] === 1);
     this.#dense('trunk.inp', h, xin);
     for (let i = 0; i < H; i++) if (h[i] < 0) h[i] = 0;
     for (let k = 0; k < this.blocks; k++) {
@@ -146,6 +194,15 @@ export class PolicyNet {
     }
     this.#norm(this.blocks);
     this.#dense('pi', this.logits);
+    this.#dense('move', this.move);
+    this.#scoreMoves(xin);
+    if (swapAction) {
+      for (let i = 0; i < 56; i += 2) {
+        const a = this.logits[i];
+        this.logits[i] = this.logits[i + 1];
+        this.logits[i + 1] = a;
+      }
+    }
     if (wantRead) this.#dense('read', this.read);
     return this;
   }

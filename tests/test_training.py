@@ -3,7 +3,8 @@ import torch
 from domino.bots import random_bot
 from domino.env import DominoEnv
 from domino.ppo import Config, Trainer, choice_advantages, per_player_gae, read_targets
-from domino.obs import unseen_tiles
+from domino.model import PolicyNet, ValueNet
+from domino.obs import encode, unseen_tiles
 
 
 def rollout(T, B, seed):
@@ -71,6 +72,26 @@ def test_choice_advantages_ignore_forced_returns():
         a, count = choice_advantages(adv, legal)
         assert count == 1
         assert torch.equal(a, torch.zeros_like(a))
+
+
+def test_mirrored_board_gets_mirrored_moves():
+    env = DominoEnv(512, "cpu", seed=3)
+    policy, value = PolicyNet(64, 1), ValueNet(64, 1)
+    torch.nn.init.normal_(policy.pi.weight)
+    torch.nn.init.normal_(policy.move.weight)
+    seen = 0
+    for _ in range(12):
+        v = env.view()
+        flipped = v._replace(ends=v.ends.flip(-1), end_double=v.end_double.flip(-1))
+        x, y = encode(v), encode(flipped)
+        a, b = policy(x)[0].view(-1, 28, 2), policy(y)[0].view(-1, 28, 2).flip(-1)
+        # With equal ends the engine offers one side only, so there is nothing to mirror.
+        two = v.ends[:, 0] != v.ends[:, 1]
+        torch.testing.assert_close(a[two], b[two])
+        torch.testing.assert_close(value(x), value(y))
+        seen += int(two.sum())
+        env.step(random_bot(v))
+    assert seen > 2000
 
 
 def test_trainer_round_trip(tmp_path):
