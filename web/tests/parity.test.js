@@ -34,3 +34,16 @@ test('recorded Python games replay identically', () => {
     assert.deepEqual(r.points, g.points.slice(0, r.n));
   }
 });
+
+test('the plain JavaScript layers agree with the WebAssembly kernel', () => {
+  const plain = new PolicyNet(JSON.parse(readFileSync(at('policy.json'))),
+    bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.byteLength));
+  assert.ok(net.kernel, 'this Node version should run the kernel');
+  plain.kernel = null;
+  for (const s of games[0].steps) {
+    const x = Float32Array.from({ length: 286 }, (_, i) => s.obs[i] ?? 0);
+    const a = net.forward(x), b = plain.forward(x);
+    a.logits.forEach((y, i) => assert.ok(Math.abs(y - b.logits[i]) < 1e-4));
+    a.read.forEach((y, i) => assert.ok(Math.abs(y - b.read[i]) < 1e-4));
+  }
+});

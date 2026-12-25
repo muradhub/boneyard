@@ -57,3 +57,12 @@ Profile of one iteration first: PPO update 70.6%, engine 15.9%, views and encodi
 | 1 | Half precision (fp16) in the update | 90k to 128k decisions/s (+39 to 42%). At equal steps, two seeds: +0.004 and -0.009 against full precision. The agent asked for a longer run because of the second seed | Accept | The two seeds disagree in sign and average -0.003, while 40% more decisions in the same time is worth about +0.01 on the baseline curve. Later runs all use it |
 | 2 | Fused Adam | -0.2 to +2.5% speed | Reject | Within run-to-run variation, as the agent concluded |
 | 3 | Grouped weight averaging | -1.4 to +1.2% speed, identical results | Reject | Same |
+
+### haiku-b (Claude Haiku 5.5): speed of the AI in the browser
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Run the dense layers in a small WebAssembly SIMD kernel, written as bytes so no build step is needed | Dense layers were about 80% of a forward pass. 723 to 106 microseconds; same move in 336 of 336 positions | Accept | Re-measured here: 678 to 94 microseconds, 212 to 1,529 imagined deals in 1.2 s, 120 of 120 moves identical. The old JavaScript loop stays as a fallback, and I added a test that both agree |
+| 2 | Send the input layer through the same kernel | The sparse loop took 62 of 176 microseconds | Accept | One code path instead of two |
+| 3 | Blocked JavaScript loop, 64-bit weights, skipping zeros, legal logits only, fewer allocations | Each measured or estimated at 0 to 4% | Reject | Agree with the agent |
+| 4 | More imagined deals make Master stronger | 232 deals: +3.94 points per deal against the plain network, 1,568 deals: +5.61. The gap is about one standard error | See below | The agent's setup did not match the game: Master was capped at 48 imagined deals, so the speed alone would have changed nothing. Tested separately |

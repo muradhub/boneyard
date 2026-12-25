@@ -1,30 +1,92 @@
-// Forward pass of the trained policy in plain JavaScript.
+// Forward pass of the trained policy. The dense layers run in a small WebAssembly kernel (f32x4 SIMD)
+// when the browser has one; the plain JS loops are the fallback. Both read the same arena of weights.
 const half = (h) => {
   const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, f = h & 1023;
   if (e === 0) return s * f * 2 ** -24;
   return s * (1 + f / 1024) * 2 ** (e - 15);
 };
 
+const leb = (n) => { const b = []; do { let x = n & 0x7f; n >>>= 7; if (n) x |= 0x80; b.push(x); } while (n); return b; };
+const str = (s) => [s.length, ...[...s].map((c) => c.charCodeAt(0))];
+const sec = (id, body) => [id, ...leb(body.length), ...body];
+const [I32, F32, V128] = [0x7f, 0x7d, 0x7b];
+const sleb = (n) => { const b = []; for (;;) {
+  const x = n & 0x7f; n >>= 7;
+  if ((n === 0 && !(x & 0x40)) || (n === -1 && (x & 0x40))) return [...b, x];
+  b.push(x | 0x80);
+} };
+const get = (x) => [0x20, x], set = (x) => [0x21, x], c32 = (n) => [0x41, ...sleb(n)];
+const [i, p, q, end, acc, s] = [6, 7, 8, 9, 10, 11]; // locals after the six parameters
+const ACC = [acc, 12, 13, 14]; // four v128 accumulators
+const load = (base, off) => [...get(base), ...c32(off), 0x6a, 0xfd, 0x00, 0, 0]; // v128.load at base + off
+const fma = (a, off) => [...get(a), ...load(p, off), ...load(q, off), 0xfd, 0xe6, 0x01, 0xfd, 0xe4, 0x01, ...set(a)];
+// The dense kernel, assembled by hand from the wasm binary format so that no build step is needed:
+// dense(w, z, out, bias, rows, cols) computes out[i] = bias[i] + dot(row i of w, z) over byte offsets into
+// the imported memory "env.mem". cols must be a multiple of 16.
+const DENSE_BODY = [
+  ...c32(0), ...set(i),
+  0x02, 0x40, 0x03, 0x40, // block, loop over rows
+  ...get(i), ...get(4), 0x4e, 0x0d, 1, // i >= rows: leave
+  ...ACC.flatMap((a) => [0xfd, 0x0c, ...new Array(16).fill(0), ...set(a)]), // accumulators = 0
+  ...get(i), ...get(5), 0x6c, ...c32(4), 0x6c, ...get(0), 0x6a, ...set(p), // p = w + 4 * i * cols
+  ...get(1), ...get(5), ...c32(4), 0x6c, 0x6a, ...set(end), ...get(1), ...set(q), // q = z .. end
+  0x02, 0x40, 0x03, 0x40, // block, loop over columns, 16 at a time
+  ...get(q), ...get(end), 0x4f, 0x0d, 1,
+  ...ACC.flatMap((a, k) => fma(a, 16 * k)),
+  ...get(p), ...c32(64), 0x6a, ...set(p), ...get(q), ...c32(64), 0x6a, ...set(q),
+  0x0c, 0x00, 0x0b, 0x0b, // continue; end loop, end block
+  ...get(acc), ...ACC.slice(1).flatMap((a) => [...get(a), 0xfd, 0xe4, 0x01]), ...set(acc), // sum the accumulators
+  ...get(acc), 0xfd, 0x1f, 0, ...get(acc), 0xfd, 0x1f, 1, 0x92, // horizontal sum of the lanes
+  ...get(acc), 0xfd, 0x1f, 2, ...get(acc), 0xfd, 0x1f, 3, 0x92, 0x92, ...set(s),
+  ...get(2), ...get(i), ...c32(4), 0x6c, 0x6a, // address out + 4 i
+  ...get(3), ...get(i), ...c32(4), 0x6c, 0x6a, 0x2a, 0x02, 0x00, ...get(s), 0x92, // bias[i] + sum
+  0x38, 0x02, 0x00,
+  ...get(i), ...c32(1), 0x6a, ...set(i),
+  0x0c, 0x00, 0x0b, 0x0b, // continue; end loop, end block
+  0x0b,
+];
+const fbody = [4, 4, I32, 1, V128, 1, F32, 3, V128, ...DENSE_BODY]; // local groups, then the code
+const DENSE_WASM = new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+  ...sec(1, [1, 0x60, 6, ...new Array(6).fill(I32), 0]),
+  ...sec(2, [1, ...str('env'), ...str('mem'), 0x02, 0x00, 1]),
+  ...sec(3, [1, 0]),
+  ...sec(7, [1, ...str('dense'), 0x00, 0]),
+  ...sec(10, [1, ...leb(fbody.length), ...fbody]),
+]);
+const KERNEL = globalThis.WebAssembly?.validate(DENSE_WASM) ? new WebAssembly.Module(DENSE_WASM) : null;
+
 export class PolicyNet {
   constructor(meta, buffer) {
     this.hidden = meta.hidden;
     this.blocks = meta.blocks;
+    const H = this.hidden, sizes = meta.tensors.map((t) => t.shape.reduce((a, b) => a * b, 1));
+    const inW = meta.tensors.find((t) => t.name === 'trunk.inp.weight');
+    const C = Math.ceil(inW.shape[1] / 16) * 16; // input width, padded to a multiple of 16
+    const floats = sizes.reduce((a, b) => a + b, 0) + H * C + C + 3 * H + 56 + 112;
+    this.useKernel = KERNEL !== null && H % 16 === 0;
+    this.mem = this.useKernel ? new WebAssembly.Memory({ initial: Math.ceil((floats * 4) / 65536) }) : null;
+    const arena = new Float32Array(this.mem ? this.mem.buffer : floats);
+    // All weights and scratch live in one arena, so the kernel can address any of them by offset.
+    let top = 0;
+    const region = (n) => { const r = arena.subarray(top, top + n); top += n; return r; };
     this.p = {};
-    for (const t of meta.tensors) {
-      const size = t.shape.reduce((a, b) => a * b, 1);
-      const raw = new Uint16Array(buffer, t.offset, size);
-      const w = new Float32Array(size);
-      for (let i = 0; i < size; i++) w[i] = half(raw[i]);
+    meta.tensors.forEach((t, k) => {
+      const raw = new Uint16Array(buffer, t.offset, sizes[k]), w = region(sizes[k]);
+      for (let i = 0; i < w.length; i++) w[i] = half(raw[i]);
       this.p[t.name] = w;
-    }
-    // Input weights by column: the features are mostly zeros, so we only visit the rest.
-    const H = this.hidden, W = this.p['trunk.inp.weight'], D = W.length / H;
-    this.inCols = new Float32Array(W.length);
-    for (let i = 0; i < H; i++) for (let j = 0; j < D; j++) this.inCols[j * H + i] = W[i * D + j];
-    this.h = new Float32Array(H);
-    this.z = new Float32Array(H);
-    this.logits = new Float32Array(56);
-    this.read = new Float32Array(112);
+    });
+    // Input layer rows padded with zeros to C columns, so that it is a plain dense layer too.
+    const W = this.p['trunk.inp.weight'], D = W.length / H, Wp = region(H * C);
+    for (let i = 0; i < H; i++) Wp.set(W.subarray(i * D, (i + 1) * D), i * C);
+    this.p['trunk.inp.weight'] = Wp;
+    this.xin = region(C);
+    this.h = region(H);
+    this.z = region(H);
+    this.tmp = region(H);
+    this.logits = region(56);
+    this.read = region(112);
+    this.kernel = this.useKernel ? new WebAssembly.Instance(KERNEL, { env: { mem: this.mem } }).exports.dense : null;
   }
 
   static async load(base) {
@@ -46,39 +108,45 @@ export class PolicyNet {
     for (let i = 0; i < H; i++) z[i] = (h[i] - mean) * inv * g[i] + b[i];
   }
 
-  #dense(name, out, add) {
-    const W = this.p[`${name}.weight`], B = this.p[`${name}.bias`], z = this.z, H = this.hidden;
+  /** out = W input + b for the named layer. */
+  #dense(name, out, input = this.z) {
+    const W = this.p[`${name}.weight`], B = this.p[`${name}.bias`], n = input.length;
+    if (this.kernel) {
+      this.kernel(W.byteOffset, input.byteOffset, out.byteOffset, B.byteOffset, out.length, n);
+      return;
+    }
     for (let i = 0, k = 0; i < out.length; i++) {
       let s0 = B[i], s1 = 0, s2 = 0, s3 = 0;
-      for (let j = 0; j < H; j += 4, k += 4) {
-        s0 += W[k] * z[j];
-        s1 += W[k + 1] * z[j + 1];
-        s2 += W[k + 2] * z[j + 2];
-        s3 += W[k + 3] * z[j + 3];
+      for (let j = 0; j < n; j += 4, k += 4) {
+        s0 += W[k] * input[j];
+        s1 += W[k + 1] * input[j + 1];
+        s2 += W[k + 2] * input[j + 2];
+        s3 += W[k + 3] * input[j + 3];
       }
-      const s = s0 + s1 + s2 + s3;
-      if (!add) out[i] = s;
-      else if (s > 0) out[i] += s;
+      out[i] = s0 + s1 + s2 + s3;
     }
+  }
+
+  /** Residual block: h += relu(W z + b). */
+  #residual(name) {
+    const { h, tmp, hidden: H } = this;
+    this.#dense(name, tmp);
+    for (let i = 0; i < H; i++) if (tmp[i] > 0) h[i] += tmp[i];
   }
 
   /** Returns shared buffers: copy them if you need them after the next call. */
   forward(x, wantRead = true) {
-    const { h, inCols, hidden: H } = this;
-    h.set(this.p['trunk.inp.bias']);
-    for (let j = 0; j < x.length; j++) {
-      const v = x[j];
-      if (v === 0) continue;
-      for (let i = 0, k = j * H; i < H; i++, k++) h[i] += v * inCols[k];
-    }
+    const { h, xin, hidden: H } = this;
+    xin.set(x);
+    this.#dense('trunk.inp', h, xin);
     for (let i = 0; i < H; i++) if (h[i] < 0) h[i] = 0;
     for (let k = 0; k < this.blocks; k++) {
       this.#norm(k);
-      this.#dense(`trunk.fc.${k}`, h, true);
+      this.#residual(`trunk.fc.${k}`);
     }
     this.#norm(this.blocks);
-    this.#dense('pi', this.logits, false);
-    if (wantRead) this.#dense('read', this.read, false);
+    this.#dense('pi', this.logits);
+    if (wantRead) this.#dense('read', this.read);
     return this;
   }
 }
