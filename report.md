@@ -67,6 +67,17 @@ Profile of one iteration first: PPO update 70.6%, engine 15.9%, views and encodi
 | 3 | Blocked JavaScript loop, 64-bit weights, skipping zeros, legal logits only, fewer allocations | Each measured or estimated at 0 to 4% | Reject | Agree with the agent |
 | 4 | More imagined deals make Master stronger | 232 deals: +3.94 points per deal against the plain network, 1,568 deals: +5.61. The gap is about one standard error | Not confirmed | The game itself stopped at 48 imagined deals, so I tested 600 against 48 directly on 300 duplicate deals: +0.4 ± 0.7 points per deal, 84 won and 71 lost. More deals alone buy nothing measurable. The speed is still useful: easy moves are quick and phones do less work |
 
+### sol-d (GPT-6.2 Sol, medium): Master's search
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Draw imagined deals from the exact distribution that fits every known void | The old dealer could still break a void and skewed the odds: in a small case it put a tile with one seat 29% of the time instead of 11%, and 10% of its deals were impossible. The new one matches enumeration | Accept | A correctness fix. The true deal always fits the voids, so the exact dealer can never run dry |
+| 2 | Same imagined draw order for every candidate move | Moves were compared under different draw luck | Accept | The browser counterpart of sol-a's fix in Python, which I had missed |
+| 3 | Drop moves that are clearly behind and spend the time on close ones | With a small budget (160 network calls a turn): four players +17.9 ± 6.0 points per deal over 18 deals, duel +4.9 ± 2.8, teams level | Accept, without the strength claim | I replayed new against old Master as the game runs it, up to 1.2 s a move, 280 new duplicate deals: 1v1 -0.7 ± 1.4, four players +1.6 ± 2.3, teams -0.8 ± 2.0. No measurable difference. Kept for points 1 and 2 and because clear moves now end early |
+| 4 | Stop after one deal when everything left is forced | 48 imagined deals became 1 with the same move | Accept | |
+| 5 | Same random numbers for all playouts | Variance ratio 0.997 ± 0.045 | Reject | No effect, removed by the agent |
+| 6 | Drop the pull towards the network's own choice | +0.9 ± 3.0 points per deal | Reject | Within noise, as the agent said |
+
 ## Wave 3: learning faster
 
 ### astra (GPT-6.3 Astra, medium): the learning signal
