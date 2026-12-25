@@ -73,16 +73,17 @@ export function tileOdds(v, read) {
   return odds;
 }
 
-/** Deals the unseen tiles at random, following the network's read and every known void. */
-export function imagineDeal(v, odds, random = Math.random) {
+const voided = (v, c, t) => c < 3 && TILES[t].some((s) => v.since[c + 1][s] === 0);
+
+/** One greedy deal of the unseen tiles, following the network's read. Values: 1-3 seat, 4 boneyard. */
+function dealOnce(v, odds, random) {
   const [a0, unseen] = [new Array(28).fill(-1), unseenTiles(v)];
   const room = [v.counts[1], v.counts[2], v.counts[3], v.boneyard];
-  const barred = (c, t) => c < 3 && TILES[t].some((s) => v.since[c + 1][s] === 0);
   const tiles = [];
   for (let t = 0; t < 28; t++) {
     if (!unseen[t]) continue;
     let free = 0;
-    for (let c = 0; c < 4; c++) if (room[c] > 0 && !barred(c, t)) free++;
+    for (let c = 0; c < 4; c++) if (room[c] > 0 && !voided(v, c, t)) free++;
     tiles.push([free + random() * 0.5, t]);
   }
   tiles.sort((x, y) => x[0] - y[0]);
@@ -91,13 +92,26 @@ export function imagineDeal(v, odds, random = Math.random) {
     for (let c = 0; c < 4; c++) {
       if (room[c] <= 0) continue;
       const g = -Math.log(-Math.log(Math.max(random(), 1e-9)));
-      const s = Math.log(odds[c][t] + 1e-6) + g - (barred(c, t) ? 50 : 0);
+      const s = Math.log(odds[c][t] + 1e-6) + g - (voided(v, c, t) ? 50 : 0);
       if (s > top) [top, best] = [s, c];
     }
     a0[t] = best + 1;
     room[best]--;
   }
   return a0;
+}
+
+/** Deals the unseen tiles at random, following the network's read and every known void. A greedy
+ *  deal can run out of seats that are not void for a tile, so it is retried (cheap) until none breaks. */
+export function imagineDeal(v, odds, random = Math.random) {
+  let best = null, worst = Infinity;
+  for (let k = 0; k < 4 && worst > 0; k++) {
+    const a = dealOnce(v, odds, random);
+    let breaks = 0;
+    a.forEach((c, t) => { if (c > 0 && c < 4 && voided(v, c - 1, t)) breaks++; });
+    if (breaks < worst) [best, worst] = [a, breaks];
+  }
+  return best;
 }
 
 function imaginedRound(v, owner, random) {

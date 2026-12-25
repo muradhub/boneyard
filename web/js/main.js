@@ -4,6 +4,7 @@ import { legalMask } from './encoder.js';
 import { TILES, TEAMS, SEATS } from './tiles.js';
 import { Table3D } from './table3d.js';
 import { setSound, sound } from './sound.js';
+import { club } from './players.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -42,18 +43,27 @@ table.on.sound = (n) => match?.live && sound(n);
 // ------------------------------------------------------------------ AI
 const worker = new Worker(new URL('./ai-worker.js', import.meta.url), { type: 'module' });
 const waiting = new Map();
-let ticket = 0;
+let ticket = 0, dead = false;
 worker.onmessage = ({ data }) => {
   if (data.type === 'move') {
-    waiting.get(data.id)?.(data);
+    waiting.get(data.id)?.done(data);
     waiting.delete(data.id);
   } else if (data.type === 'failed') {
     $('#level-note').textContent = 'The trained network did not load, so every opponent plays from hand-written rules.';
   }
 };
+// A worker script that fails to load (or crashes) fires `error`, not a message. Without this,
+// every pending and future AI turn would wait forever.
+worker.onerror = () => {
+  dead = true;
+  $('#level-note').textContent = 'The AI worker stopped, so every opponent plays from hand-written rules.';
+  for (const { view, done } of waiting.values()) done({ action: club(view) });
+  waiting.clear();
+};
 /** Sends only what the seat may legally know. */
 const ask = (view, level) => new Promise((done) => {
-  waiting.set(++ticket, done);
+  if (dead) return done({ action: club(view) });
+  waiting.set(++ticket, { view, done });
   worker.postMessage({ id: ticket, level, view });
 });
 
@@ -209,8 +219,7 @@ function yourMove(m) {
       prompt('');
       advice?.then(({ probs, action }) => {
         if (!probs) return;
-        const same = tile === action >> 1 &&
-          (side === (action & 1) || round.sides.length === 0 || view.ends[0] === view.ends[1]);
+        const same = tile === action >> 1 && (side === (action & 1) || view.ends[0] === view.ends[1]);
         m.agree[0] += same;
         m.agree[1]++;
       });
