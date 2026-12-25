@@ -29,6 +29,7 @@ export class Table3D {
     const r = (this.renderer = new T.WebGLRenderer({ canvas: el, antialias: true, powerPreference: 'high-performance' }));
     r.shadowMap.enabled = true;
     r.shadowMap.type = T.PCFShadowMap;
+    r.shadowMap.autoUpdate = false; // #frame asks for new shadows when a tile that casts one has moved
     r.toneMapping = T.NeutralToneMapping;
     this.scene = new T.Scene();
     const pm = new T.PMREMGenerator(r);
@@ -125,6 +126,12 @@ export class Table3D {
       this.#frame(now, Math.min(50, now - last));
       last = now;
     });
+    el.addEventListener('webglcontextrestored', () => this.wake());
+  }
+
+  /** Frames are drawn only when something changed; whatever changes the picture without moving a tile calls this. */
+  wake() {
+    this.stale = true;
   }
 
   // ---------------------------------------------------------------- looks
@@ -146,6 +153,7 @@ export class Table3D {
       Object.assign(m, f, { roughness: set.rough });
       m.needsUpdate = true;
     });
+    this.wake();
   }
 
   setTime(name) {
@@ -159,6 +167,8 @@ export class Table3D {
     this.sky.intensity = l.fill;
     this.scene.environmentIntensity = l.env;
     this.scene.background = new T.Color(l.back);
+    this.renderer.shadowMap.needsUpdate = true;
+    this.wake();
   }
 
   // ---------------------------------------------------------------- geometry of the view
@@ -167,6 +177,7 @@ export class Table3D {
     this.portrait = aspect < 0.85;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.setSize(w, h, false);
+    this.wake();
     const c = this.camera;
     c.aspect = aspect;
     // Keep at least 10.5 table units across on phones and 14 down on desktops.
@@ -420,6 +431,7 @@ export class Table3D {
   /** playable: Map(tile -> sides). */
   allow(playable) {
     this.playable = playable;
+    this.wake();
     this.picked = this.hot = null;
     this.arrange(false, { dur: 220, arc: 0 });
   }
@@ -445,6 +457,7 @@ export class Table3D {
   showGhosts(tile) {
     const sides = tile == null ? null : this.playable.get(tile);
     this.ghostTile = sides ? tile : null;
+    this.wake();
     for (const g of this.ghosts) {
       g.visible = Boolean(sides?.includes(g.userData.side));
       if (!g.visible) continue;
@@ -494,6 +507,8 @@ export class Table3D {
         const s = T.MathUtils.lerp(m.scale.x, this.view.scale * 1.08, 0.25);
         m.scale.setScalar(s);
         this.near = this.#nearGhost(x, y, 2.6);
+        this.wake();
+        this.renderer.shadowMap.needsUpdate = true;
         return;
       }
       if (e.pointerType === 'touch') return;
@@ -539,6 +554,8 @@ export class Table3D {
       m.quaternion.copy(q);
       m.scale.setScalar(s);
       m.userData.move = null;
+      this.wake();
+      this.renderer.shadowMap.needsUpdate = true;
       return Promise.resolve();
     }
     if (!hop && m.position.distanceToSquared(p) < 1e-6 && Math.abs(m.scale.x - s) < 1e-4 && m.quaternion.angleTo(q) < 1e-3) {
@@ -556,34 +573,42 @@ export class Table3D {
 
   /** Lays each tile's contact shade under its current outline, and stops held tiles casting sun shadows. */
   #shade() {
-    const held = new Set(this.sheet ? [] : this.hand), patch = this.contact.geometry.attributes.position;
-    const half = (this.half ??= [V(0, 0, 0), V(0, 0, 0), V(0, 0, 0)]);
-    this.tiles.forEach((m, i) => {
-      const inHand = held.has(i) && this.drag !== i;
-      m.children[0].castShadow = !inHand;
-      const { x: px, y: py, z: pz } = m.position, s = m.scale.x;
+    const patch = this.contact.geometry.attributes.position, sunward = Math.sign(this.sun.position.x);
+    for (let i = 0; i < this.tiles.length; i++) {
+      const m = this.tiles[i], body = m.children[0], s = m.scale.x;
+      const inHand = !this.sheet && this.drag !== i && this.hand.includes(i);
+      if (body.castShadow === inHand) {
+        body.castShadow = !inHand;
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+      m.updateMatrix();
       // The tile's three half-axes seen from above; the longest flat one sets the patch's direction.
-      [[0.98, 0, 0], [0, 0.2, 0], [0, 0, 0.48]].forEach(([x, y, z], k) => half[k].set(x, y, z).applyQuaternion(m.quaternion).multiplyScalar(s));
-      const main = Math.hypot(half[0].x, half[0].z) > Math.hypot(half[2].x, half[2].z) ? half[0] : half[2];
-      const yaw = Math.atan2(-main.z, main.x), ux = Math.cos(yaw), uz = -Math.sin(yaw);
-      const w = half.reduce((a, h) => a + Math.abs(h.x * ux + h.z * uz), 0);
-      const d = half.reduce((a, h) => a + Math.abs(h.z * ux - h.x * uz), 0);
+      const e = m.matrix.elements, { x: px, y: py, z: pz } = m.position;
+      const ax = e[0] * 0.98, az = e[2] * 0.98, bx = e[4] * 0.2, bz = e[6] * 0.2, cx = e[8] * 0.48, cz = e[10] * 0.48;
+      const la = Math.hypot(ax, az), lc = Math.hypot(cx, cz), l = Math.max(la, lc) || 1;
+      const ux = (la > lc ? ax : cx) / l, uz = (la > lc ? az : cz) / l;
+      const w = Math.abs(ax * ux + az * uz) + Math.abs(bx * ux + bz * uz) + Math.abs(cx * ux + cz * uz);
+      const d = Math.abs(az * ux - ax * uz) + Math.abs(bz * ux - bx * uz) + Math.abs(cz * ux - cx * uz);
       // Away from the sun, and further the higher a held tile floats.
-      const off = inHand ? 0.22 * py : 0.05 * s, grow = inHand ? 0.34 * s : 0.2 * s;
-      const cx = px - Math.sign(this.sun.position.x) * off, cz = pz + off * 0.7;
+      const off = inHand ? 0.22 * py : 0.05 * s, grow = inHand ? 0.17 * s : 0.1 * s;
+      const x = px - sunward * off, z = pz + off * 0.7;
       // The patch is half dark 0.2 of the way in from its edge, hence the 1.3. Undealt tiles get none.
-      const a = py < -1 ? 0 : (w + grow / 2) * 1.3, b = py < -1 ? 0 : (d + grow / 2) * 1.3;
-      [[-a, -b], [a, -b], [-a, b], [a, b]].forEach(([u, v], k) =>
-        patch.setXYZ(i * 4 + k, cx + u * ux - v * uz, 0.006, cz + u * uz + v * ux));
-    });
+      const a = py < -1 ? 0 : (w + grow) * 1.3, b = py < -1 ? 0 : (d + grow) * 1.3;
+      for (let k = 0; k < 4; k++) {
+        const u = k & 1 ? a : -a, v = k & 2 ? b : -b;
+        patch.setXYZ(i * 4 + k, x + u * ux - v * uz, 0.006, z + u * uz + v * ux);
+      }
+    }
     patch.needsUpdate = true;
   }
 
   #frame(now, dt) {
+    let moving = this.drag != null;
     for (const m of this.tiles) {
       m.userData.mark.visible = this.drag !== m.userData.tile && this.playable.has(m.userData.tile);
       const k = m.userData.move;
       if (!k) continue;
+      moving = true;
       k.t += dt;
       if (k.t < 0) continue;
       const u = Math.min(1, k.t / k.dur), e = k.drop ? u * u * (3 - 2 * u) : ease(u);
@@ -591,22 +616,28 @@ export class Table3D {
       m.position.y += Math.sin(Math.PI * e) * k.arc;
       m.quaternion.slerpQuaternions(k.q0, k.q, Math.min(1, e * 1.15));
       m.scale.setScalar(k.s0 + (k.s - k.s0) * e);
+      if (m.children[0].castShadow) this.renderer.shadowMap.needsUpdate = true;
       if (u === 1) {
         m.userData.move = null;
         k.done();
       }
     }
-    this.#shade();
     for (const g of this.ghosts) {
       if (!g.visible) continue;
       const hot = this.near === g.userData.side;
       g.material.opacity = hot ? 0.95 : 0.5 + (this.calm ? 0 : Math.sin(now / 260) * 0.14);
       g.position.y = hot ? 0.12 : 0.06;
+      this.stale ||= !this.calm;
     }
-    if (!this.calm && now - (this.shaded ?? 0) > 50) {
+    // The leaves sway slowly, and hold still while tiles move: nobody watches both.
+    if (!this.calm && !moving && now - (this.shaded ?? 0) > 80) {
       this.shaded = now;
-      this.shade.draw(now / 1000);
+      this.shade.draw((this.breeze = (this.breeze ?? 0) + 0.08));
+      this.stale = true;
     }
+    if (!moving && !this.stale) return;
+    this.stale = false;
+    this.#shade();
     this.renderer.render(this.scene, this.camera);
   }
 }
