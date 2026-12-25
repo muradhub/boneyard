@@ -2,6 +2,7 @@
 import * as T from '../vendor/three.js';
 import { TILES } from './tiles.js';
 import { fitChain } from './layout.js';
+import { Governor, ratios } from './quality.js';
 import { LeafShade, TILE_SETS, contactShade, terrazzo, tileBack, tileFaces } from './textures.js';
 
 const V = (x, y, z) => new T.Vector3(x, y, z);
@@ -40,8 +41,8 @@ export class Table3D {
     this.shade = new LeafShade();
     this.sun = new T.SpotLight();
     Object.assign(this.sun, { decay: 0, penumbra: 0.7, castShadow: true, map: this.shade.map });
-    this.sun.shadow.mapSize.set(2048, 2048);
-    this.sun.shadow.radius = 4;
+    this.sun.shadow.mapSize.set(1024, 1024);
+    this.sun.shadow.radius = 2;
     // A tight depth range: with the default 0.5..500 the bias alone lifted shadows 0.4 units off their tiles.
     Object.assign(this.sun.shadow.camera, { near: 8, far: 50 });
     this.sun.shadow.bias = -0.0004;
@@ -116,6 +117,11 @@ export class Table3D {
     this.shift = 0; // where the seats at top and bottom centre themselves (-1..1)
     this.ray = new T.Raycaster();
     this.on = {};
+    let level = 0;
+    try { level = Math.max(0, Number(localStorage.getItem('boneyard.level')) || 0); } catch { /* private mode */ }
+    this.gov = new Governor(level);
+    this.graphics = 'auto';
+    this.streak = 0; // frames in a row with something moving
     this.setTiles('ebony');
     this.setTime('noon');
     this.resize();
@@ -123,6 +129,7 @@ export class Table3D {
     let last = 0;
     r.setAnimationLoop((now) => {
       if (document.hidden) return;
+      this.#govern(now - last); // before drawing: a resized canvas is blank until the next frame
       this.#frame(now, Math.min(50, now - last));
       last = now;
     });
@@ -171,13 +178,21 @@ export class Table3D {
     this.wake();
   }
 
+  /** auto: resolution follows the machine. high: always the sharpest. light: the lowest, and no swaying leaves. */
+  setGraphics(mode) {
+    this.graphics = mode;
+    const least = this.ratios.length - 1, level = { high: 0, light: least }[mode] ?? Math.min(this.gov.level, least);
+    if (this.renderer.getPixelRatio() !== this.ratios[level]) this.renderer.setPixelRatio(this.ratios[level]);
+    this.wake();
+  }
+
   // ---------------------------------------------------------------- geometry of the view
   resize() {
     const w = innerWidth, h = innerHeight, aspect = w / h;
     this.portrait = aspect < 0.85;
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.ratios = ratios(devicePixelRatio);
     this.renderer.setSize(w, h, false);
-    this.wake();
+    this.setGraphics(this.graphics);
     const c = this.camera;
     c.aspect = aspect;
     // Keep at least 10.5 table units across on phones and 14 down on desktops.
@@ -621,6 +636,19 @@ export class Table3D {
     patch.needsUpdate = true;
   }
 
+  /** Samples frame gaps while tiles move; changes the resolution only once they have stopped. */
+  #govern(gap) {
+    if (this.drag != null || this.tiles.some((m) => m.userData.move)) {
+      // The first two gaps of a movement belong to whatever came before it.
+      if (++this.streak > 2) this.gov.moved(gap);
+      return;
+    }
+    this.streak = 0;
+    if (this.graphics !== 'auto' || !this.gov.rest(this.ratios.length)) return;
+    this.setGraphics('auto');
+    try { localStorage.setItem('boneyard.level', this.gov.level); } catch { /* private mode */ }
+  }
+
   #frame(now, dt) {
     let moving = this.drag != null;
     for (const m of this.tiles) {
@@ -649,7 +677,7 @@ export class Table3D {
       this.stale ||= !this.calm;
     }
     // The leaves sway slowly, and hold still while tiles move: nobody watches both.
-    if (!this.calm && !moving && now - (this.shaded ?? 0) > 80) {
+    if (!this.calm && !moving && this.graphics !== 'light' && now - (this.shaded ?? 0) > 80) {
       this.shaded = now;
       this.shade.draw((this.breeze = (this.breeze ?? 0) + 0.08));
       this.stale = true;

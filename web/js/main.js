@@ -12,7 +12,7 @@ const face = (t) => TILES[t].join('-');
 const load = (k, d) => { try { return { ...d, ...JSON.parse(localStorage.getItem(k)) }; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
 
-const settings = load('boneyard.settings', { time: 'noon', tiles: 'ebony', pace: '1', sound: 'on' });
+const settings = load('boneyard.settings', { time: 'noon', tiles: 'ebony', pace: '1', sound: 'on', graphics: 'auto' });
 const setup = load('boneyard.setup', { table: '0', variant: '0', level: 'shark', target: '100' });
 const record = load('boneyard.record', {});
 
@@ -421,6 +421,7 @@ function applySettings() {
   table.setTime(settings.time);
   if (applySettings.tiles !== settings.tiles) table.setTiles((applySettings.tiles = settings.tiles));
   if (match?.live) table.speed = Number(settings.pace);
+  table.setGraphics(settings.graphics);
   setSound(settings.sound === 'on');
 }
 

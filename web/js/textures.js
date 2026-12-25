@@ -179,8 +179,10 @@ function soften(c, sigma) {
 export class LeafShade {
   constructor() {
     this.S = 320;
-    this.el = canvas(this.S, this.S);
+    // Half size and no mipmaps: it is uploaded while the game runs, and the leaves are a blur anyway.
+    this.el = canvas(this.S / 2, this.S / 2);
     this.ctx = this.el.getContext('2d');
+    this.ctx.scale(0.5, 0.5);
     this.layers = [[11, 26, 5], [23, 34, 9], [5, 20, 3]].map(([seed, count, blur]) => {
       const l = canvas(this.S * 1.5, this.S * 1.5), c = l.getContext('2d'), r = rng(seed);
       c.strokeStyle = c.fillStyle = '#16302c';
@@ -209,7 +211,7 @@ export class LeafShade {
       return l;
     });
     this.map = new T.CanvasTexture(this.el);
-    this.map.colorSpace = T.SRGBColorSpace;
+    Object.assign(this.map, { colorSpace: T.SRGBColorSpace, generateMipmaps: false, minFilter: T.LinearFilter });
     this.draw(0);
   }
 
