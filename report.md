@@ -88,3 +88,21 @@ Scores are average utility per round over all 12 modes against the rule-based cl
 |---|---|---|---|---|
 | 1 | Leave forced moves out of the policy update | 41% of decisions have a single legal move. They teach the policy nothing, but their results shifted and scaled the signal of every real choice. At 6M decisions +0.005 and +0.009 (two seeds); at 20M, a fresh seed, 0.042 to 0.058 (+0.016) and +0.012 head to head, ahead in 11 of 12 modes | Accept | Same sign on all three seeds, and larger in the longer run. The tile-reading loss got slightly worse (0.993 to 1.009), which the agent reported itself. Only one seed at 20M, so the size of the gain is uncertain |
 | 2 | Early bonus for moves that score, shed pips and keep suits | +0.002 and +0.005 at 6M, faster loss of exploration | Reject | Within noise, and it teaches human rules of thumb the AI should find or beat by itself |
+
+## Wave 4: finish
+
+### sonnet-c (Claude Sonnet 5.6): second visual and phone pass
+
+| # | Suggestion | Agent's reasoning and evidence | Decision | Conclusion |
+|---|---|---|---|---|
+| 1 | Lighter rims, and a designed back for every tile | Dark tiles read as flat black shapes and face-down tiles were blank blocks. All 28 backs share one texture, so they reveal nothing | Accept | The biggest visual gain of the project |
+| 2 | Shadows sat too far from standing tiles | The shadow camera's default depth range turned a small bias into about 0.4 units, a whole tile's thickness | Accept | Real bug of mine |
+| 3 | One soft contact shade under all tiles | Tiles held in the hand cast a blocky grey band | Changed | Same look, but the agent drew it with a canvas blur that Safari lacks. I compute it instead, and fixed my own leaf shade, which had the same problem |
+| 4 | Result card beside the table, a bottom sheet on phones | It covered the finished chain just when you want to study it | Accept | |
+| 5 | Up to 8 larger tiles per row on phones | 46 to 52 px wide instead of about 43 | Accept | Calculated from the layout; not tried on a physical phone |
+| 6 | One row for long hands on desktops | The second row hid half of the first | Accept | Real bug |
+| 7 | Boneyard clear of buttons and screen edges on phones and tablets | Seen in five layouts | Accept | |
+| 8 | Whose turn it is: the name plate fills with the player's colour | Yellow should only mean "you can play here" | Accept | |
+| 9 | Match win: highlighted winner, match record, a ripple along the chain | The match ended like any other round | Accept | Off when the system asks for reduced motion |
+
+Cost: 85 draw calls before and after on desktop, 87 on a phone-sized window; frame time within run-to-run noise.

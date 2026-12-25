@@ -6,10 +6,61 @@ const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width
 const rng = (s) => () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
 
 export const TILE_SETS = {
-  ebony: { name: 'Ebony', body: '#1b1d21', pip: '#f3ecd9', rough: 0.34 },
-  ivory: { name: 'Ivory', body: '#f1e8d2', pip: '#1a1b1e', rough: 0.3 },
-  cobalt: { name: 'Cobalt', body: '#2340a8', pip: '#fff6dd', rough: 0.32 },
+  ebony: { name: 'Ebony', body: '#202328', edge: '#636a76', line: '#7d7563', pip: '#f3ecd9', rough: 0.34 },
+  ivory: { name: 'Ivory', body: '#f1e8d2', edge: '#cdbd96', line: '#b39a68', pip: '#1a1b1e', rough: 0.3 },
+  cobalt: { name: 'Cobalt', body: '#2340a8', edge: '#6d8ae6', line: '#8ea4e8', pip: '#fff6dd', rough: 0.32 },
 };
+
+// Brass spinner pin.
+function pin(c, x, y, r) {
+  const g = c.createRadialGradient(x - 3, y - 3, 1, x, y, r + 0.5);
+  g.addColorStop(0, '#ffe9a8');
+  g.addColorStop(0.6, '#c99a3a');
+  g.addColorStop(1, '#7c5a18');
+  c.fillStyle = g;
+  c.beginPath();
+  c.arc(x, y, r, 0, 7);
+  c.fill();
+}
+
+/**
+ * The body of a tile, laid over it from above and below: plain stone, with the maker's mark on the back.
+ * The mark stays clear of the rim, so the sides come out plain and the face plate hides it on top.
+ */
+export function tileBack(set, anisotropy) {
+  const W = 512, H = 256, el = canvas(W, H), c = el.getContext('2d');
+  c.fillStyle = set.body;
+  c.fillRect(0, 0, W, H);
+  c.strokeStyle = set.line;
+  c.lineWidth = 7;
+  c.beginPath();
+  c.roundRect(34, 34, W - 68, H - 68, 22);
+  c.stroke();
+  c.beginPath();
+  for (const [x, y] of [[-58, 0], [0, -48], [58, 0], [0, 48]]) c.lineTo(W / 2 + x, H / 2 + y);
+  c.closePath();
+  c.stroke();
+  pin(c, W / 2, H / 2, 15);
+  const map = new T.CanvasTexture(el);
+  map.colorSpace = T.SRGBColorSpace;
+  map.anisotropy = anisotropy;
+  return map;
+}
+
+/** A soft square: the shade where a tile meets the table. Computed, as Safari has no canvas blur. */
+export function contactShade() {
+  const N = 128, el = canvas(N, N), c = el.getContext('2d'), img = c.createImageData(N, N);
+  const side = (i) => { // 0 at the border, 1 inside, half way at 0.2
+    const t = Math.min(1, Math.min(i + 0.5, N - i - 0.5) / N / 0.4);
+    return t * t * (3 - 2 * t);
+  };
+  for (let i = 0; i < N * N; i++) {
+    img.data.fill(255 * side(i % N) * side(Math.floor(i / N)), i * 4, i * 4 + 3);
+    img.data[i * 4 + 3] = 255;
+  }
+  c.putImageData(img, 0, 0);
+  return new T.CanvasTexture(el);
+}
 
 const SPOTS = {
   0: [], 1: [[0, 0]], 2: [[-1, -1], [1, 1]], 3: [[-1, -1], [0, 0], [1, 1]],
@@ -34,15 +85,7 @@ export function tileFaces(set, anisotropy) {
     }
     c.fillStyle = 'rgba(0,0,0,.38)';
     c.fillRect(W / 2 - 2.5, 20, 5, H - 40);
-    // Brass spinner pin.
-    const g = c.createRadialGradient(W / 2 - 3, H / 2 - 3, 1, W / 2, H / 2, 10);
-    g.addColorStop(0, '#ffe9a8');
-    g.addColorStop(0.6, '#c99a3a');
-    g.addColorStop(1, '#7c5a18');
-    c.fillStyle = g;
-    c.beginPath();
-    c.arc(W / 2, H / 2, 9.5, 0, 7);
-    c.fill();
+    pin(c, W / 2, H / 2, 9.5);
 
     const normal = canvas(W, H), n = normal.getContext('2d');
     const img = n.createImageData(W, H), px = img.data;
@@ -106,6 +149,32 @@ export function terrazzo(anisotropy) {
   return map;
 }
 
+/** Gaussian-like blur of a one-colour drawing: three box blurs of its alpha. Safari has no canvas filter. */
+function soften(c, sigma) {
+  const { width: w, height: h } = c.canvas, img = c.getImageData(0, 0, w, h), px = img.data;
+  const R = Math.max(1, Math.round(sigma * 0.94));
+  let a = new Float32Array(w * h), b = new Float32Array(w * h);
+  for (let i = 0; i < a.length; i++) a[i] = px[i * 4 + 3];
+  const pass = (lines, n, line, step) => {
+    for (let k = 0; k < lines; k++) {
+      let sum = 0;
+      for (let i = -R; i < n; i++) {
+        if (i + R < n) sum += a[k * line + (i + R) * step];
+        if (i - R - 1 >= 0) sum -= a[k * line + (i - R - 1) * step];
+        if (i >= 0) b[k * line + i * step] = sum / (2 * R + 1);
+      }
+    }
+    [a, b] = [b, a];
+  };
+  for (let k = 0; k < 3; k++) {
+    pass(h, w, w, 1);
+    pass(w, h, 1, w);
+  }
+  const [r, g, bl] = [0x16, 0x30, 0x2c];
+  for (let i = 0; i < a.length; i++) [px[i * 4], px[i * 4 + 1], px[i * 4 + 2], px[i * 4 + 3]] = [r, g, bl, a[i]];
+  c.putImageData(img, 0, 0);
+}
+
 /** Light falling through a tree, as a small animated stencil for the sun. */
 export class LeafShade {
   constructor() {
@@ -114,7 +183,6 @@ export class LeafShade {
     this.ctx = this.el.getContext('2d');
     this.layers = [[11, 26, 5], [23, 34, 9], [5, 20, 3]].map(([seed, count, blur]) => {
       const l = canvas(this.S * 1.5, this.S * 1.5), c = l.getContext('2d'), r = rng(seed);
-      c.filter = `blur(${blur}px)`;
       c.strokeStyle = c.fillStyle = '#16302c';
       // Sprigs hang in from the corners so the middle of the table stays bright.
       for (let i = 0; i < count; i++) {
@@ -137,6 +205,7 @@ export class LeafShade {
           dir += (r() - 0.5) * 0.5;
         }
       }
+      soften(c, blur);
       return l;
     });
     this.map = new T.CanvasTexture(this.el);

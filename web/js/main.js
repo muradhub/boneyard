@@ -300,12 +300,13 @@ async function show(m, events) {
 
 function result(m, finished) {
   const { round } = m, w = round.winner, el = $('#result');
-  const mine = w >= 0 && sideOf(m, w) === 0;
+  let mine = w >= 0 && sideOf(m, w) === 0, champion = -1, tally = '';
   const last = round.points[w] ?? 0;
   let title, why;
   if (finished) {
     const top = [...m.scores.keys()].sort((a, b) => total(m, b) - total(m, a))[0];
     const won = sideOf(m, top) === 0;
+    [champion, mine] = [sideOf(m, top), won];
     title = won ? (m.teams ? 'You and Otto win the match' : 'You win the match')
       : m.teams ? 'Vera and Nilo win the match' : `${PEOPLE[top]} wins the match`;
     const key = `${m.table}-${m.variant}-${m.level}`;
@@ -313,6 +314,8 @@ function result(m, finished) {
     record[key][0] += won;
     record[key][1]++;
     save('boneyard.record', record);
+    const [wins, played] = record[key];
+    tally = `Matches won at this table: ${wins} of ${played}. `;
     sound(won ? 'win' : 'lose');
   } else if (w < 0) title = 'Blocked, all square';
   else if (round.blocked) title = `Blocked. ${w === 0 ? 'You were' : `${PEOPLE[w]} was`} lightest`;
@@ -329,18 +332,23 @@ function result(m, finished) {
     const gain = m.teams ? round.points[s] + round.points[s + 2] : round.points[s];
     const name = m.teams ? ['You and Otto', 'Vera and Nilo'][s] : PEOPLE[s];
     const color = ['--you', '--s1', '--s2', '--s3'][s];
-    return `<li style="--c:var(${color})"><b>${name}</b><span class="gain">${gain ? `+${gain}` : ''}</span><span class="sum">${total(m, s)}</span></li>`;
+    return `<li style="--c:var(${color})"${s === champion ? ' class="champion"' : ''}><b>${name}</b><span class="gain">${gain ? `+${gain}` : ''}</span><span class="sum">${total(m, s)}</span></li>`;
   }).join('');
-  $('.agree', el).textContent = m.agree[1]
-    ? `You and the AI agreed on ${m.agree[0]} of your ${m.agree[1]} choices.` : '';
+  $('.agree', el).textContent = tally + (m.agree[1]
+    ? `You and the AI agreed on ${m.agree[0]} of your ${m.agree[1]} choices.` : '');
+  el.classList.toggle('match-over', finished);
   const go = $('button', el);
   go.textContent = finished ? 'New match' : 'Next round';
   return new Promise((done) => {
-    m.close = () => { el.hidden = true; done(); };
+    m.close = () => { el.hidden = true; frameTable(); done(); };
     // Give people a moment to look at the hands that were just turned over.
     setTimeout(() => {
       if (over(m)) return done();
       el.hidden = false;
+      frameTable();
+      table.arrange(false, { dur: 450, arc: 0 }).then(() => {
+        if (finished && mine && !over(m) && !el.hidden) table.cheer();
+      });
       go.onclick = m.close;
       go.focus({ preventScroll: true });
     }, 1300 / table.speed);
@@ -352,11 +360,22 @@ function result(m, finished) {
 function frameTable() {
   const menu = document.body.dataset.screen === 'menu', tall = innerWidth / innerHeight < 0.85;
   table.shift = menu && !tall ? 0.36 : 0;
+  // The result card docks beside the table (a sheet below it on phones) so the finished chain stays in view.
+  const card = $('#result'), open = !menu && !card.hidden;
+  table.docked = open && !tall;
+  table.sheet = open && tall ? card.offsetHeight : 0;
   if (menu) table.region = tall ? { x0: -0.9, x1: 0.9, y0: 0.42, y1: 0.66 } : { x0: -0.16, x1: 0.84, y0: -0.34, y1: 0.56 };
   else if (tall) {
     // A hand of two or more rows pushes the controls, and so the chain, further up.
-    const y0 = Math.max(-0.34, -1 + (2 * ((table.reach ?? 0) + 64)) / innerHeight);
-    table.region = { x0: -0.9, x1: 0.9, y0, y1: 0.58 };
+    const y0 = open ? -1 + (2 * (table.sheet + 90)) / innerHeight
+      : Math.max(-0.34, -1 + (2 * ((table.reach ?? 0) + 64)) / innerHeight);
+    const low = table.yard.length && table.yardSpot().low;
+    table.region = { x0: -0.9, x1: 0.9, y0, y1: low ? 0.5 : 0.58 };
+  }
+  else if (open) {
+    // Card width plus its margin, and room for the right-hand seat's open tiles between it and the chain.
+    const x1 = 1 - (2 * (card.offsetWidth + 36)) / innerWidth - (match.n > 2 ? 0.24 : 0.02);
+    table.region = { x0: -0.72, x1, y0: -0.4, y1: 0.58 };
   }
   else table.region = { x0: -0.7, x1: readOpen ? 0.54 : 0.7, y0: -0.4, y1: 0.58 };
 }

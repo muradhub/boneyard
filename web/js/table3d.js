@@ -2,12 +2,13 @@
 import * as T from '../vendor/three.js';
 import { TILES } from './tiles.js';
 import { fitChain } from './layout.js';
-import { LeafShade, TILE_SETS, terrazzo, tileFaces } from './textures.js';
+import { LeafShade, TILE_SETS, contactShade, terrazzo, tileBack, tileFaces } from './textures.js';
 
 const V = (x, y, z) => new T.Vector3(x, y, z);
 const THICK = 0.4, UP = V(0, 1, 0);
-// Just enough shine to look like stone; more would wash out the pips where the sun reflects.
-const POLISH = { clearcoat: 0.1, clearcoatRoughness: 0.3, specularIntensity: 0.3 };
+// Just enough shine to look like stone. The faces take less than the rims: a reflection there washes out pips.
+const POLISH = { clearcoat: 0.25, clearcoatRoughness: 0.3, specularIntensity: 0.4 };
+const FACE_POLISH = { clearcoat: 0.06, clearcoatRoughness: 0.3, specularIntensity: 0.22 };
 const ease = (t) => 1 - (1 - t) ** 3;
 
 const LIGHT = {
@@ -40,7 +41,9 @@ export class Table3D {
     Object.assign(this.sun, { decay: 0, penumbra: 0.7, castShadow: true, map: this.shade.map });
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.radius = 4;
-    this.sun.shadow.bias = -0.0006;
+    // A tight depth range: with the default 0.5..500 the bias alone lifted shadows 0.4 units off their tiles.
+    Object.assign(this.sun.shadow.camera, { near: 8, far: 50 });
+    this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.02;
     this.scene.add(this.sky, this.sun, this.sun.target);
 
@@ -53,11 +56,18 @@ export class Table3D {
     this.scene.add(top);
 
     const body = new T.RoundedBoxGeometry(1.96, THICK, 0.96, 4, 0.075);
+    const { position: at, uv, normal } = body.attributes;
+    for (let i = 0; i < at.count; i++) uv.setXY(i, at.getX(i) / 1.96 + 0.5, at.getZ(i) / 0.96 + 0.5);
+    body.setAttribute('color', normal.clone()); // painted by setTiles
+    // How far round the rim each vertex is: 0 on the flats, 1 on the rounded edges.
+    this.body = body;
+    this.rim = Array.from({ length: at.count }, (_, i) =>
+      Math.min(1, 4 * (1 - Math.max(...[normal.getX(i), normal.getY(i), normal.getZ(i)].map(Math.abs)))));
     const face = new T.PlaneGeometry(1.8, 0.8);
     face.rotateX(-Math.PI / 2);
     face.translate(0, THICK / 2 + 0.0015, 0);
-    this.bodyMat = new T.MeshPhysicalMaterial(POLISH);
-    this.faces = TILES.map(() => new T.MeshPhysicalMaterial(POLISH));
+    this.bodyMat = new T.MeshPhysicalMaterial({ ...POLISH, vertexColors: true });
+    this.faces = TILES.map(() => new T.MeshPhysicalMaterial(FACE_POLISH));
     // Yellow tab above a hand tile that can be played.
     const tab = new T.RoundedBoxGeometry(0.15, 0.06, 0.66, 2, 0.028);
     const sun = new T.MeshBasicMaterial({ color: '#ffc21a', toneMapped: false });
@@ -74,6 +84,17 @@ export class Table3D {
       this.scene.add(g);
       return g;
     });
+
+    // Contact shade under every tile, all in one draw call. It ties tiles to the table; in the hand,
+    // held well above it, this soft patch stands in for the sun's shadow.
+    // One strip of quads, re-cut into a separate quad per tile, which #shade moves about.
+    const patches = new T.PlaneGeometry(1, 1, TILES.length * 2 - 1, 1);
+    patches.setIndex(TILES.flatMap((_, i) => [0, 1, 2, 1, 3, 2].map((k) => i * 4 + k)));
+    TILES.forEach((_, i) => [[0, 0], [1, 0], [0, 1], [1, 1]].forEach(([u, v], k) => patches.attributes.uv.setXY(i * 4 + k, u, v)));
+    this.contact = new T.Mesh(patches,
+      new T.MeshBasicMaterial({ color: '#0b1714', alphaMap: contactShade(), transparent: true, opacity: 0.42, depthWrite: false, side: T.DoubleSide }));
+    this.contact.frustumCulled = false;
+    this.scene.add(this.contact);
 
     this.ghosts = [0, 1].map((side) => {
       const m = new T.Mesh(new T.RoundedBoxGeometry(1.96, 0.1, 0.96, 3, 0.05),
@@ -109,9 +130,16 @@ export class Table3D {
   // ---------------------------------------------------------------- looks
   setTiles(name) {
     const set = TILE_SETS[name] ?? TILE_SETS.ebony;
-    this.bodyMat.color.set(set.body);
-    this.bodyMat.roughness = set.rough;
-    tileFaces(set, this.renderer.capabilities.getMaxAnisotropy()).forEach((f, i) => {
+    const aniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.bodyMat.map?.dispose();
+    Object.assign(this.bodyMat, { map: tileBack(set, aniso), roughness: set.rough });
+    this.bodyMat.needsUpdate = true;
+    // Rims are a lighter (on ivory, deeper) tone, so a tile has an edge even where no light catches it.
+    const flat = new T.Color(set.body), edge = new T.Color(set.edge), colors = this.body.attributes.color;
+    this.rim.forEach((k, i) => colors.setXYZ(i,
+      1 + k * (edge.r / flat.r - 1), 1 + k * (edge.g / flat.g - 1), 1 + k * (edge.b / flat.b - 1)));
+    colors.needsUpdate = true;
+    tileFaces(set, aniso).forEach((f, i) => {
       const m = this.faces[i];
       m.map?.dispose();
       m.normalMap?.dispose();
@@ -203,22 +231,38 @@ export class Table3D {
   }
 
   #handSpots() {
-    const n = this.hand.length, max = this.portrait ? 8 : 14;
+    const n = this.hand.length, max = this.portrait ? 8 : 28; // desktops never stack rows: they hid each other
     const rows = Math.ceil(n / max) || 1, per = Math.ceil(n / rows);
-    const y = 1.1, left = this.at(-0.93, -0.8, y), right = this.at(0.93, -0.8, y);
+    const y = 1.1, edge = this.portrait ? 0.97 : 0.93;
+    const left = this.at(-edge, -0.8, y), right = this.at(edge, -0.8, y);
     const room = this.portrait ? right.x - left.x : (right.x - left.x) * (this.shift ? 0.42 : 0.62);
-    const s = Math.min(this.portrait ? 1.25 : 1.3, room / (per * 1.12));
-    this.handScale = s;
+    // Phones pack the tiles closer and let short hands grow: a tile stays at least a fingertip wide.
+    const gap = this.portrait ? 1.04 : 1.12;
+    const s = Math.min(this.portrait ? (rows > 2 ? 1.1 : 1.4) : 1.3, room / (per * gap));
     const t = this.tilt + 0.12, down = V(0, -Math.sin(t), Math.cos(t)), out = V(0, Math.cos(t), Math.sin(t));
     const q = basis(down, out);
     return this.hand.map((tile, i) => {
       const row = Math.floor(i / per), inRow = Math.min(per, n - row * per);
-      const base = this.at(this.shift, (this.portrait ? -0.72 : -0.77) + (rows - 1 - row) * 0.25 - (rows - 1) * 0.06, y);
-      return { tile, p: V(base.x + (i - row * per - (inRow - 1) / 2) * s * 1.12, base.y, base.z), q, s, out, down };
+      const up = rows - 1 - row;
+      // On phones rows stack in the plane of the hand, leaving room for the yellow tab between them.
+      const p = this.portrait
+        ? this.at(this.shift, -0.74, y).addScaledVector(down, -up * 2.45 * s)
+        : this.at(this.shift, -0.77, y);
+      p.x += (i - row * per - (inRow - 1) / 2) * s * gap;
+      return { tile, p, q, s, out, down };
     });
   }
 
   #placeHand(go) {
+    // Over a phone's result sheet your remaining tiles lie on the table like everyone else's.
+    if (this.sheet) {
+      const c = this.at(0, -1 + (2 * (this.sheet + 34)) / innerHeight), s = Math.min(0.62, 9 / (this.hand.length * 1.1));
+      this.hand.forEach((tile, i) => go(tile, {
+        p: V(c.x + (i - (this.hand.length - 1) / 2) * s * 1.1, (THICK / 2) * s, c.z),
+        q: basis(V(0, 0, 1), UP), s,
+      }));
+      return;
+    }
     const spots = this.#handSpots();
     // How far the hand reaches up from the bottom of the window, so controls can stay clear of it.
     if (spots.length) {
@@ -242,7 +286,7 @@ export class Table3D {
     }
     if (where === 'top') return { c: this.at(this.shift, 0.8), run: V(1, 0, 0), out: V(0, 0, -1), room: 9, s: 0.86 };
     const side = where === 'left' ? -1 : 1;
-    return { c: this.at(side * 0.88, 0.12), run: V(0, 0, 1), out: V(side, 0, 0), room: 6.4, s: 0.8 };
+    return { c: this.at(side < 0 ? -0.88 : this.docked ? this.region.x1 + 0.18 : 0.88, 0.12), run: V(0, 0, 1), out: V(side, 0, 0), room: 6.4, s: 0.8 };
   }
 
   #placeRacks(go) {
@@ -270,14 +314,40 @@ export class Table3D {
 
   #placeYard(go) {
     const flat = basis(V(0, 0, 1), V(0, -1, 0));
-    const c = this.portrait ? this.at(0.8, -0.44) : this.at(this.shift ? 0.86 : -0.85, -0.42);
+    const per = this.portrait ? 7 : 5, s = this.portrait ? 0.3 : 0.46;
+    let c;
+    if (this.portrait) {
+      const spot = this.yardSpot();
+      c = this.at(spot.x, spot.y);
+    } else {
+      // Higher on a phone held sideways, where your name plate reaches far up the window.
+      const y = innerHeight < 500 ? -0.12 : -0.42;
+      c = this.at(this.shift ? 0.86 : -0.85, y);
+      // Narrower windows (tablets) would cut the pile off at the edge.
+      if (!this.shift) c.x = Math.max(c.x, this.at(-1, y).x + 1.7);
+    }
     this.yard.forEach((tile, i) => {
-      const per = this.portrait ? 7 : 5, s = this.portrait ? 0.3 : 0.46;
       const x = (i % per) - (per - 1) / 2, z = Math.floor(i / per);
-      const p = V(c.x + x * s * 1.1, (THICK / 2) * s, c.z + (z - 1) * s * 2.12);
-      if (this.portrait) p.x -= 0.6;
+      const p = V(c.x + x * s * 1.1, (THICK / 2) * s, c.z + (z - (this.portrait ? 0.5 : 1)) * s * 2.12);
       const wob = new T.Quaternion().setFromAxisAngle(UP, Math.sin(tile * 7.3) * 0.05);
       go(tile, { p, q: wob.multiply(flat), s });
+    });
+  }
+
+  /** Phones keep the boneyard among the seats at the top, clear of the hand and the buttons. */
+  yardSpot() {
+    const taken = (where) => this.racks.some((r) => r?.where === where);
+    if (!taken('right')) return { x: 0.66, y: 0.76, low: false };
+    return taken('top') ? { x: 0, y: 0.6, low: true } : { x: 0, y: 0.76, low: false };
+  }
+
+  /** A ripple along the chain, for a match won. */
+  cheer() {
+    if (this.calm) return;
+    const order = [...this.chain.left].reverse().concat(this.chain.first, this.chain.right);
+    order.forEach((tile, i) => {
+      const m = this.tiles[tile];
+      this.#move(tile, { p: m.position.clone(), q: m.quaternion.clone(), s: m.scale.x }, { dur: 420 * this.speed, delay: i * 55 * this.speed, arc: 0.9, hop: true }); // same pace at any speed
     });
   }
 
@@ -461,7 +531,7 @@ export class Table3D {
   }
 
   // ---------------------------------------------------------------- motion
-  #move(tile, { p, q, s }, { instant = false, dur = 420, delay = 0, arc = 0.5, drop = false } = {}) {
+  #move(tile, { p, q, s }, { instant = false, dur = 420, delay = 0, arc = 0.5, drop = false, hop = false } = {}) {
     const m = this.tiles[tile], old = m.userData.move;
     old?.done();
     if (instant || document.hidden) {
@@ -471,7 +541,7 @@ export class Table3D {
       m.userData.move = null;
       return Promise.resolve();
     }
-    if (m.position.distanceToSquared(p) < 1e-6 && Math.abs(m.scale.x - s) < 1e-4 && m.quaternion.angleTo(q) < 1e-3) {
+    if (!hop && m.position.distanceToSquared(p) < 1e-6 && Math.abs(m.scale.x - s) < 1e-4 && m.quaternion.angleTo(q) < 1e-3) {
       m.userData.move = null;
       return Promise.resolve();
     }
@@ -482,6 +552,31 @@ export class Table3D {
         t: -delay / this.speed, dur: (this.calm ? Math.min(dur, 160) : dur) / this.speed,
       };
     });
+  }
+
+  /** Lays each tile's contact shade under its current outline, and stops held tiles casting sun shadows. */
+  #shade() {
+    const held = new Set(this.sheet ? [] : this.hand), patch = this.contact.geometry.attributes.position;
+    const half = (this.half ??= [V(0, 0, 0), V(0, 0, 0), V(0, 0, 0)]);
+    this.tiles.forEach((m, i) => {
+      const inHand = held.has(i) && this.drag !== i;
+      m.children[0].castShadow = !inHand;
+      const { x: px, y: py, z: pz } = m.position, s = m.scale.x;
+      // The tile's three half-axes seen from above; the longest flat one sets the patch's direction.
+      [[0.98, 0, 0], [0, 0.2, 0], [0, 0, 0.48]].forEach(([x, y, z], k) => half[k].set(x, y, z).applyQuaternion(m.quaternion).multiplyScalar(s));
+      const main = Math.hypot(half[0].x, half[0].z) > Math.hypot(half[2].x, half[2].z) ? half[0] : half[2];
+      const yaw = Math.atan2(-main.z, main.x), ux = Math.cos(yaw), uz = -Math.sin(yaw);
+      const w = half.reduce((a, h) => a + Math.abs(h.x * ux + h.z * uz), 0);
+      const d = half.reduce((a, h) => a + Math.abs(h.z * ux - h.x * uz), 0);
+      // Away from the sun, and further the higher a held tile floats.
+      const off = inHand ? 0.22 * py : 0.05 * s, grow = inHand ? 0.34 * s : 0.2 * s;
+      const cx = px - Math.sign(this.sun.position.x) * off, cz = pz + off * 0.7;
+      // The patch is half dark 0.2 of the way in from its edge, hence the 1.3. Undealt tiles get none.
+      const a = py < -1 ? 0 : (w + grow / 2) * 1.3, b = py < -1 ? 0 : (d + grow / 2) * 1.3;
+      [[-a, -b], [a, -b], [-a, b], [a, b]].forEach(([u, v], k) =>
+        patch.setXYZ(i * 4 + k, cx + u * ux - v * uz, 0.006, cz + u * uz + v * ux));
+    });
+    patch.needsUpdate = true;
   }
 
   #frame(now, dt) {
@@ -501,6 +596,7 @@ export class Table3D {
         k.done();
       }
     }
+    this.#shade();
     for (const g of this.ghosts) {
       if (!g.visible) continue;
       const hot = this.near === g.userData.side;
