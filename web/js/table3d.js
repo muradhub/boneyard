@@ -6,6 +6,8 @@ import { LeafShade, TILE_SETS, terrazzo, tileFaces } from './textures.js';
 
 const V = (x, y, z) => new T.Vector3(x, y, z);
 const THICK = 0.4, UP = V(0, 1, 0);
+// Just enough shine to look like stone; more would wash out the pips where the sun reflects.
+const POLISH = { clearcoat: 0.1, clearcoatRoughness: 0.3, specularIntensity: 0.3 };
 const ease = (t) => 1 - (1 - t) ** 3;
 
 const LIGHT = {
@@ -54,8 +56,8 @@ export class Table3D {
     const face = new T.PlaneGeometry(1.8, 0.8);
     face.rotateX(-Math.PI / 2);
     face.translate(0, THICK / 2 + 0.0015, 0);
-    this.bodyMat = new T.MeshPhysicalMaterial({ clearcoat: 0.35, clearcoatRoughness: 0.35 });
-    this.faces = TILES.map(() => new T.MeshPhysicalMaterial({ clearcoat: 0.35, clearcoatRoughness: 0.35 }));
+    this.bodyMat = new T.MeshPhysicalMaterial(POLISH);
+    this.faces = TILES.map(() => new T.MeshPhysicalMaterial(POLISH));
     // Yellow tab above a hand tile that can be played.
     const tab = new T.RoundedBoxGeometry(0.15, 0.06, 0.66, 2, 0.028);
     const sun = new T.MeshBasicMaterial({ color: '#ffc21a', toneMapped: false });
