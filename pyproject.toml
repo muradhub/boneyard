@@ -1,0 +1,12 @@
+[project]
+name = "domino-ppo"
+version = "1.0.0"
+description = "Domino AI trained by self-play PPO, with a browser game to play against it"
+requires-python = ">=3.10"
+dependencies = ["torch>=2.2", "numpy"]
+
+[tool.setuptools]
+packages = ["domino"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
