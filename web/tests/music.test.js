@@ -17,6 +17,14 @@ test('music stays in C major, on its chords, and never crowds', () => {
       const bass = notes.filter((b) => b.voice === 'bass' && b.t <= n.t).at(-1).note;
       assert.ok(!(bass === CHORDS.Em.bass && n.note % 12 === 0), 'C over E minor grates');
     }
+    // The strings bow slowly, on notes of the chord, one of them sounding at any moment.
+    const bows = notes.filter((n) => n.voice === 'strings');
+    for (const n of bows) {
+      const chord = Object.values(CHORDS).find((c) => c.bass === notes.filter((b) => b.voice === 'bass' && b.t <= n.t).at(-1).note);
+      assert.ok([chord.bass, ...chord.keys].some((k) => (n.note - k) % 12 === 0), `${n.note} is not in the chord`);
+      assert.ok(n.dur > 3.5 && n.note >= 48 && n.note <= 81);
+    }
+    for (let t = 0.2; t < LENGTH; t += 0.5) assert.ok(bows.some((n) => n.t <= t && n.t + n.dur >= t - 0.01), `no strings at ${t}`);
     const tune = notes.filter((n) => n.voice === 'tune').length;
     tunes += tune;
     assert.ok(tune <= 16 && notes.length < 80);
