@@ -1,5 +1,5 @@
-// Background music for long games, made up as it goes: slow chords on a soft electric piano over a warm pad, now
-// and then a few notes of a tune, and no beat. It stays in C major, the key of the game's own chimes.
+// Background music for long games, made up as it goes: slow chords on a soft electric piano and a small string
+// section bowing long notes around them, over a warm pad, now and then a few notes of a tune, and no beat. It stays in C major, the key of the game's own chimes.
 // Each passage is composed and rendered ahead of time on the browser's audio thread, and no two are alike.
 import { audio } from './sound.js';
 
@@ -18,7 +18,16 @@ export const CHORDS = {
   C: { bass: 36, keys: [55, 59, 62, 64], next: ['F', 'F', 'Am', 'Dm'] }, // C major 9
   Am: { bass: 45, keys: [55, 60, 62, 64], next: ['F', 'Dm', 'Dm', 'G'] }, // A minor 11
 };
+// The strings: violins above the piano's chord, violas inside it, cellos an octave over the bass.
+const VIOLINS = [69, 81], VIOLAS = [57, 68];
 const TUNE = [67, 69, 72, 74, 76, 79, 81]; // C major pentatonic: at home over every chord above, but for C over E minor
+
+/** The notes of a chord that lie within a range, those that move least from `last` first. */
+function near(keys, [low, high], last) {
+  const all = [];
+  for (let note = low; note <= high; note++) if (keys.some((k) => (note - k) % 12 === 0)) all.push(note);
+  return all.sort((a, b) => Math.abs(a - last) - Math.abs(b - last));
+}
 
 /** Writes the next passage: { t, note, dur, vel, pan, voice }, t in seconds. `state` carries on from one to the next. */
 export function compose(state, random = Math.random) {
@@ -31,6 +40,20 @@ export function compose(state, random = Math.random) {
     const { bass, keys } = CHORDS[name], at = 0.15 + c * HOLD;
     notes.push({ voice: 'bass', t: at, note: bass, dur: HOLD, vel: 0.8, pan: 0 });
     for (const note of keys) notes.push({ voice: 'pad', t: at, note, dur: HOLD, vel: 0.7, pan: 0 });
+    // One long bow to a chord; the violins often move on to a neighbouring note half way.
+    const bow = (note, t, dur, vel, pan) => notes.push({ voice: 'strings', t, note, dur, vel, pan });
+    const swell = 0.5 + 0.22 * Math.sin((state.bows = (state.bows ?? 0) + 1) * 0.8); // louder and softer over half a minute
+    const high = near(keys, VIOLINS, state.violin ?? 76), inner = near(keys, VIOLAS, state.viola ?? 62);
+    const first = high[0] === state.violin && random() < 0.6 ? high[1] : high[0];
+    state.viola = inner.find((n) => (first - n) % 12) ?? inner[0];
+    state.violin = first;
+    bow(state.viola, at, HOLD, swell * 0.8, 0.35);
+    if (random() < 0.55) {
+      const then = near(keys, VIOLINS, first).find((n) => n !== first);
+      bow(first, at, HOLD / 2, swell, -0.4);
+      bow((state.violin = then), at + HOLD / 2, HOLD / 2, swell * 0.9, -0.4);
+    } else bow(first, at, HOLD, swell, -0.4);
+    if (c % 2) bow(bass + 12, at, HOLD, swell * 0.7, 0.1);
     // The chord, rolled gently from below, and often two of its notes once more half way through.
     keys.forEach((note, i) => notes.push({
       voice: 'keys', t: at + i * (0.035 + random() * 0.03), note, dur: 5.5, vel: 0.5 + jitter(0.16), pan: -0.6 + i * 0.4,
@@ -92,6 +115,11 @@ export function perform(o, notes, out) {
     side.connect(gain(0.25)).connect(hall);
     return w;
   });
+  // The strings share a room and the rounded top of a wooden box; their own bows are below.
+  const wood = pass('peaking', 480, 0.8), bright = pass('lowpass', 1900, 0.3);
+  wood.gain.value = 4;
+  wood.connect(bright).connect(gain(0.6)).connect(dry);
+  bright.connect(gain(0.75)).connect(hall);
   const osc = (type, frequency, t, end, detune = 0) => {
     const x = new OscillatorNode(o, { type, frequency, detune });
     x.start(t);
@@ -105,11 +133,30 @@ export function perform(o, notes, out) {
       [-6, 5].forEach((cents, i) => {
         const swell = gain(0);
         swell.gain.setValueAtTime(0, t);
-        swell.gain.linearRampToValueAtTime(vel * 0.05, t + 2.8);
-        swell.gain.setValueAtTime(vel * 0.05, t + dur - 0.5);
+        swell.gain.linearRampToValueAtTime(vel * 0.04, t + 2.8);
+        swell.gain.setValueAtTime(vel * 0.04, t + dur - 0.5);
         swell.gain.linearRampToValueAtTime(0, end);
         osc('triangle', f, t, end, cents).connect(swell).connect(warm[i]);
       });
+    } else if (voice === 'strings') {
+      // Three players on one note, never quite together, who lean into the vibrato once the note is there.
+      const end = t + dur + 1.9, rise = Math.min(2.4, dur * 0.45), side = new StereoPannerNode(o, { pan });
+      const shake = osc('sine', 4.7 + (note % 5) * 0.12, t, end), depth = gain(0);
+      depth.gain.setValueAtTime(0, t + 0.5);
+      depth.gain.linearRampToValueAtTime(7, t + rise + 0.6); // cents
+      shake.connect(depth);
+      for (const cents of [-9, 1, 8]) {
+        const player = osc('sawtooth', f, t + (cents + 9) * 0.004, end, cents);
+        depth.connect(player.detune);
+        player.connect(g);
+      }
+      const loud = vel * 0.05;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(loud * 0.7, t + rise * 0.6);
+      g.gain.linearRampToValueAtTime(loud, t + rise + 0.4);
+      g.gain.setValueAtTime(loud, t + dur - 0.3);
+      g.gain.linearRampToValueAtTime(0, end);
+      g.connect(side).connect(wood);
     } else if (voice === 'bass') {
       const end = t + dur + 0.6;
       osc('sine', f, t, end).connect(g);

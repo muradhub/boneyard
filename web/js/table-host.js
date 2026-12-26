@@ -15,6 +15,7 @@ export function host(post, opened) {
       }
       for (const on of EVENTS) table.on[on] = (...a) => post({ on, args: a });
       opened?.(table);
+      if (table.soft) post({ on: 'soft', args: [] });
       return post({ ready: true });
     }
     await table?.[call](...args);

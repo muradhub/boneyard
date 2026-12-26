@@ -96,6 +96,37 @@ h1 {
 .pick input:focus-visible + span { outline: 3px solid var(--ink); outline-offset: 2px; }
 .note { flex-basis: 100%; font-size: 14px; line-height: 1.35; color: var(--ink-soft); }
 .pick .note { min-height: 2.7em; padding-top: 2px; text-wrap: pretty; }
+/* One row for everyone else at the table. The picked level is a chip in that seat's colour; it slides to a new one. */
+.rival {
+  --at: 0;
+  flex-basis: 100%;
+  position: relative;
+  display: grid;
+  grid-template-columns: 74px repeat(4, 1fr);
+  align-items: center;
+  background: linear-gradient(var(--plate) 0 0) padding-box;
+  border-radius: 9px;
+  box-shadow: inset 0 0 0 1px var(--plate-line);
+}
+.rival b { padding-left: 12px; font-weight: 700; line-height: 1.05; color: var(--c); }
+.rival b small { display: block; font-size: 12px; font-weight: 600; color: var(--ink-soft); }
+.rival::before {
+  content: '';
+  position: absolute;
+  inset: 3px 3px 3px auto;
+  width: calc((100% - 77px) / 4);
+  border-radius: 7px;
+  background: var(--c);
+  transform: translateX(calc((var(--at) - 3) * 100%));
+  transition: transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.rival:has(label:nth-of-type(2) :checked) { --at: 1; }
+.rival:has(label:nth-of-type(3) :checked) { --at: 2; }
+.rival:has(label:nth-of-type(4) :checked) { --at: 3; }
+#menu .rival :is(span, input:hover + span, input:checked + span) { background: none; box-shadow: none; }
+#menu .rival span { color: var(--ink-soft); border-radius: 7px; }
+#menu .rival input:hover + span { color: var(--ink); }
+#menu .rival input:checked + span { color: var(--plate); }
 .primary {
   width: 100%;
   padding: 14px 22px 15px;
@@ -110,6 +141,8 @@ h1 {
 .primary:hover { background: var(--cobalt-deep); }
 .primary:active { transform: translateY(1px); }
 .record { margin-top: 12px; font-size: 14px; color: var(--ink-soft); min-height: 1.4em; }
+/* Room for the rows of a full table, so that nothing moves from under the pointer when one is picked. */
+#menu::after { content: ''; flex: 0 1 calc(var(--absent, 0) * 42px); }
 /* The lantern pool sits behind the menu at evening, too bright and uneven to read small text on. */
 @media (min-aspect-ratio: 85/100) {
   [data-time='evening'] #menu { background: var(--plate); box-shadow: 12px 0 40px rgb(8 14 22 / 0.35); }
@@ -132,6 +165,7 @@ h1 {
   will-change: transform; /* a small layer of its own: a new score repaints this plate, not the window */
 }
 .seat .name { font-weight: 700; font-size: 17px; color: var(--c); }
+.seat .name small { margin-left: 3px; font-size: 13.5px; font-weight: 500; color: var(--ink-soft); }
 .seat .score { justify-self: end; font-size: 24px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
 .seat .left { font-size: 13.5px; color: var(--ink-soft); white-space: nowrap; }
 .seat .goal { justify-self: end; font-size: 13.5px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
@@ -142,7 +176,7 @@ h1 {
 .seat::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--c); opacity: 0; transition: opacity 0.2s; }
 .seat[data-turn]::before { opacity: 1; }
 .seat[data-turn] { box-shadow: 0 8px 22px rgb(20 35 35 / 0.28); }
-.seat[data-turn] :is(.name, .score, .left, .goal) { color: var(--plate); }
+.seat[data-turn] :is(.name, small, .score, .left, .goal) { color: var(--plate); }
 .seat[data-turn] .track { background: color-mix(in srgb, var(--plate) 35%, transparent); }
 .seat[data-turn] .track i { background: var(--plate); }
 .seat[data-where='top'] { top: 18px; left: 50%; transform: translateX(calc(-50% - 300px)); }
@@ -166,6 +200,8 @@ h1 {
 }
 .say.on { opacity: 1; transform: none; }
 .seat[data-where='you'] .say { top: auto; bottom: calc(100% + 8px); }
+
+.seat[data-where='right'] .say { left: auto; right: 12px; }
 
 #prompt {
   position: fixed;
@@ -288,25 +324,27 @@ body:has(#result:not([hidden])) #read { visibility: hidden; }
     width: 100%;
     max-height: 100%;
     padding: 20px 20px max(18px, env(safe-area-inset-bottom));
+    --absent: 0 !important;
     justify-content: flex-start;
     background: var(--plate);
     border-radius: 22px 22px 0 0;
     box-shadow: 0 -10px 40px rgb(16 28 30 / 0.2);
   }
-  #menu .pick span { background: transparent; }
-  #menu .pick input:checked + span { background: #1b1d21; }
-  [data-time='evening'] #menu .pick input:checked + span { background: #f1e8d2; }
+  .pick:not(.rivals) input:not(:checked) + span, .rival { background: none; }
   h1 { font-size: 46px; }
   .lede { font-size: 16px; margin: 6px 0 14px; }
   .pick { margin-bottom: 9px; }
   .pick .note { min-height: 0; }
   .seat { min-width: 0; padding: 6px 10px 8px; column-gap: 8px; }
+  #seats:not([data-n='2']) .name small { display: none; }
   .seat .name { font-size: 15px; }
   .seat .score { font-size: 19px; }
   .seat .goal { display: none; }
   .seat .left { grid-column: 1 / -1; font-size: 12.5px; }
   .seat .track { margin-top: 4px; }
   .seat[data-where='top'] { top: 12px; transform: translateX(-50%); }
+  #seats[data-n='2'] .seat[data-where='top'] { left: 10px; transform: none; } /* over yours, clear of the tiles in the middle */
+  #seats:not([data-n='2']) .seat:not([data-where='you']) .say { top: calc(100% + 36px); } /* below their tiles */
   .seat[data-where='left'] { left: 10px; top: 12px; }
   .seat[data-where='right'] { right: 10px; top: 12px; }
   .seat[data-where='you'] { left: 10px; bottom: var(--dock); }
@@ -333,7 +371,17 @@ body:has(#result:not([hidden])) #read { visibility: hidden; }
   body:has(#result:not([hidden])) .seat[data-where='you'] { visibility: hidden; }
   #result .primary { padding: 10px 20px 11px; font-size: 17px; }
 }
-@media (max-height: 760px) and (min-aspect-ratio: 85/100) {
+@media (max-aspect-ratio: 85/100) and (max-height: 720px) {
+  #menu { padding-top: 14px; }
+  h1 { font-size: 38px; }
+  .lede { margin: 4px 0 10px; }
+  .pick { margin-bottom: 7px; gap: 5px; }
+  .pick legend { margin-bottom: 4px; }
+  .pick span { padding: 7px 6px 8px; }
+  .primary { padding: 11px 20px 12px; }
+  .record { margin-top: 8px; }
+}
+@media (max-height: 800px) and (min-aspect-ratio: 85/100) {
   #menu { padding-top: 14px; padding-bottom: 14px; }
   h1 { font-size: 52px; }
   .lede { margin: 6px 0 12px; font-size: 16px; }
@@ -342,9 +390,13 @@ body:has(#result:not([hidden])) #read { visibility: hidden; }
   .pick .note { min-height: 0; }
   .primary { padding: 10px 20px 11px; }
 }
+@media (max-width: 1180px) and (min-aspect-ratio: 85/100) {
+  #seats:not([data-n='2']) .name small { display: none; }
+  .seat[data-where='top'] { left: calc(var(--edge) + 160px); transform: none; } /* between its neighbour and its tiles */
+}
 @media (max-width: 1000px) and (min-aspect-ratio: 85/100) {
   .seat { min-width: 118px; }
-  .seat[data-where='top'] { transform: translateX(calc(-50% - 170px)); }
+  .seat[data-where='top'] { left: 50%; transform: translateX(calc(-50% - 170px)); }
   #tools span { display: none; }
   #tools button { min-width: 46px; }
 }

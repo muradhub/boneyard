@@ -7,8 +7,9 @@ Dominoes in the browser against an AI that learned by playing itself. It never s
 ![A 1v1 game in progress](docs/duel.jpg)
 
 - Three rule sets (Draw, Block and Fives) at four tables (1v1, 3 players, 4 players, 2v2 teams)
-- Four opponent levels, from Rookie to Master
+- Four levels, from Rookie to Master, picked separately for everyone else at the table, your partner included
 - A hint button, and "Their read": what an opponent thinks you hold, worked out from play alone
+- Quiet background music, electric piano and strings, composed as you play
 - No account, no server and no build step. The network is a 1.25 MB file that runs on your own machine
 
 A personal project by [muradhub](https://github.com/muradhub), enhanced with AI coding agents.
@@ -99,7 +100,8 @@ The published network took 400 million decisions, about 88 minutes of training o
 - **Master** (`web/js/players.js`): deals the unseen tiles according to those guesses and all known passes, then plays
   every candidate move out with the network.
 - **Table** (`web/js/table3d.js`): three.js on its own thread. It draws only when something changed, to stay smooth on
-  integrated graphics.
+  integrated graphics. In a browser without graphics acceleration, `web/js/soft.js` lights the table top once and
+  paints the tiles over it in 2D, about 40 times faster than drawing all of it in 3D on the processor.
 
 ## Enhanced with AI agents
 
@@ -109,7 +111,8 @@ many ideas were turned down. [`report.md`](report.md) lists every suggestion, th
 
 ## Known limits
 
-- Tested in Chrome on Windows only. It has not been tried on a real phone, or in Safari or Firefox.
+- Tested in Chrome on Windows and on one Android phone. It has not been tried in Safari or Firefox.
+- If tiles move in jerks on a computer, check that graphics acceleration is on in the browser's system settings.
 - With three or four players under Draw and Fives, the network wins only somewhat more matches than its even share.
 
 ## Licence
