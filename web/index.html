@@ -29,11 +29,28 @@
       <label><input type="radio" name="variant" value="2"><span>Fives</span></label>
       <p class="note" id="rule-note"></p>
     </fieldset>
-    <fieldset class="pick"><legend>Opponents</legend>
-      <label><input type="radio" name="level" value="rookie"><span>Rookie</span></label>
-      <label><input type="radio" name="level" value="regular"><span>Regular</span></label>
-      <label><input type="radio" name="level" value="shark" checked><span>Shark</span></label>
-      <label><input type="radio" name="level" value="master"><span>Master</span></label>
+    <fieldset class="pick rivals"><legend>Opponents</legend>
+      <div class="rival" role="radiogroup" aria-labelledby="rival1" style="--c:var(--s1)">
+        <b id="rival1">Vera</b>
+        <label><input type="radio" name="level1" value="rookie"><span>Rookie</span></label>
+        <label><input type="radio" name="level1" value="regular"><span>Regular</span></label>
+        <label><input type="radio" name="level1" value="shark" checked><span>Shark</span></label>
+        <label><input type="radio" name="level1" value="master"><span>Master</span></label>
+      </div>
+      <div class="rival" role="radiogroup" aria-labelledby="rival2" style="--c:var(--s2)">
+        <b id="rival2">Otto</b>
+        <label><input type="radio" name="level2" value="rookie"><span>Rookie</span></label>
+        <label><input type="radio" name="level2" value="regular"><span>Regular</span></label>
+        <label><input type="radio" name="level2" value="shark" checked><span>Shark</span></label>
+        <label><input type="radio" name="level2" value="master"><span>Master</span></label>
+      </div>
+      <div class="rival" role="radiogroup" aria-labelledby="rival3" style="--c:var(--s3)">
+        <b id="rival3">Nilo</b>
+        <label><input type="radio" name="level3" value="rookie"><span>Rookie</span></label>
+        <label><input type="radio" name="level3" value="regular"><span>Regular</span></label>
+        <label><input type="radio" name="level3" value="shark" checked><span>Shark</span></label>
+        <label><input type="radio" name="level3" value="master"><span>Master</span></label>
+      </div>
       <p class="note" id="level-note"></p>
     </fieldset>
     <fieldset class="pick target"><legend>Play to</legend>
@@ -95,6 +112,7 @@
       <label><input type="radio" name="graphics" value="auto"><span>Auto</span></label>
       <label><input type="radio" name="graphics" value="high"><span>High</span></label>
       <label><input type="radio" name="graphics" value="light"><span>Light</span></label>
+      <p class="note" id="soft-note" hidden>Graphics acceleration is off in this browser, so the table is drawn in a simpler way. Turn it on in the browser’s system settings for the full look.</p>
     </fieldset>
     <button class="primary" value="close">Done</button>
   </form>

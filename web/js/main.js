@@ -14,7 +14,9 @@ const load = (k, d) => { try { return { ...d, ...JSON.parse(localStorage.getItem
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
 
 const settings = load('boneyard.settings', { time: 'noon', tiles: 'ebony', pace: '1', sound: 'on', music: 'on', graphics: 'auto' });
-const setup = load('boneyard.setup', { table: '0', variant: '0', level: 'shark', target: '100' });
+const setup = load('boneyard.setup', { table: '0', variant: '0', target: '100' });
+// Everyone at the table has a level of their own: level1 is Vera's. There used to be one `level` for all.
+for (const k of ['level1', 'level2', 'level3']) setup[k] ??= setup.level ?? 'shark';
 const record = load('boneyard.record', {});
 
 const RULE_NOTES = [
@@ -29,6 +31,7 @@ const LEVEL_NOTES = {
   master: 'The network, plus looking ahead through deals it imagines.',
 };
 const PEOPLE = ['You', 'Vera', 'Otto', 'Nilo'];
+const LEVEL_NAMES = { rookie: 'Rookie', regular: 'Regular', shark: 'Shark', master: 'Master' };
 const WHERE = { 2: ['you', 'top'], 3: ['you', 'left', 'right'], 4: ['you', 'left', 'top', 'right'] };
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -40,25 +43,28 @@ table.on.failed = () => {
 };
 table.on.sound = (n) => match?.live && sound(n);
 table.on.reach = (px) => document.body.style.setProperty('--hand', `${Math.round(px)}px`);
+table.on.soft = () => { $('#soft-note').hidden = false; };
 table.on.choose = () => prompt('Which end? Pick a yellow space.', 2600);
 
 // ------------------------------------------------------------------ AI
 const worker = new Worker(new URL('./ai-worker.js', import.meta.url), { type: 'module' });
 const waiting = new Map();
-let ticket = 0, dead = false;
+let ticket = 0, dead = false, trouble = '';
 worker.onmessage = ({ data }) => {
   if (data.type === 'move') {
     waiting.get(data.id)?.done(data);
     waiting.delete(data.id);
   } else if (data.type === 'failed') {
-    $('#level-note').textContent = 'The trained network did not load, so every opponent plays from hand-written rules.';
+    trouble = 'The trained network did not load, so every opponent plays from hand-written rules.';
+    showLevels();
   }
 };
 // A worker script that fails to load (or crashes) fires `error`, not a message. Without this,
 // every pending and future AI turn would wait forever.
 worker.onerror = () => {
   dead = true;
-  $('#level-note').textContent = 'The AI worker stopped, so every opponent plays from hand-written rules.';
+  trouble = 'The AI worker stopped, so every opponent plays from hand-written rules.';
+  showLevels();
   for (const { view, done } of waiting.values()) done({ action: club(view) });
   waiting.clear();
 };
@@ -72,13 +78,15 @@ const ask = (view, level) => new Promise((done) => {
 // ------------------------------------------------------------------ plates
 function seatPlates(m) {
   $('#seats').innerHTML = '';
+  $('#seats').dataset.n = m.n;
   m.plates = m.where.map((where, s) => {
     const el = document.createElement('div');
     el.className = 'seat';
     el.dataset.where = where;
     const color = m.teams ? ['--you', '--s1'][s % 2] : ['--you', '--s1', '--s2', '--s3'][s];
     el.style.setProperty('--c', `var(${color})`);
-    el.innerHTML = `<span class="name">${PEOPLE[s]}</span><span class="score">0</span>
+    const level = s ? ` <small>${LEVEL_NAMES[m.levels[s - 1]]}</small>` : '';
+    el.innerHTML = `<span class="name">${PEOPLE[s]}${level}</span><span class="score">0</span>
       <span class="left"></span><span class="goal">of ${m.target}</span>
       <span class="track"><i></i></span><span class="say" aria-hidden="true"></span>`;
     $('#seats').append(el);
@@ -216,14 +224,15 @@ const showReadIfLive = (m) => m.live && showRead();
 
 async function theirMove(m) {
   const { round } = m, seat = round.cur, t0 = performance.now();
-  const reply = await ask(round.view(), m.live ? m.level : 'shark');
+  const level = m.live ? m.levels[seat - 1] : 'shark';
+  const reply = await ask(round.view(), level);
   if (over(m)) return 0;
   if (m.live && reply.read) {
     lastRead = { seat, odds: reply.read[(m.n - seat) % m.n - 1] };
     showRead();
   }
   // Master takes longer over harder choices. An uneven pause keeps that from telling how many moves it had.
-  const least = (!m.live ? 900 : m.level === 'master' ? 620 + Math.random() * 700 : 620) / table.speed;
+  const least = (!m.live ? 900 : level === 'master' ? 620 + Math.random() * 700 : 620) / table.speed;
   await wait(Math.max(0, least - (performance.now() - t0)));
   return reply.action;
 }
@@ -312,7 +321,7 @@ function result(m, finished) {
     [champion, mine] = [sideOf(m, top), won];
     title = won ? (m.teams ? 'You and Otto win the match' : 'You win the match')
       : m.teams ? 'Vera and Nilo win the match' : `${PEOPLE[top]} wins the match`;
-    const key = `${m.table}-${m.variant}-${m.level}`;
+    const key = recordKey(m.table, m.variant, m.levels);
     record[key] ??= [0, 0];
     record[key][0] += won;
     record[key][1]++;
@@ -380,7 +389,7 @@ function openMenu() {
   frameTable();
   table.speed = 1;
   showRecord();
-  runMatch({ live: false, table: 0, variant: 1, level: 'shark', target: 100 });
+  runMatch({ live: false, table: 0, variant: 1, target: 100 });
 }
 
 function startGame() {
@@ -390,14 +399,33 @@ function startGame() {
   frameTable();
   table.speed = Number(settings.pace);
   $('#btn-hint').disabled = true;
-  const options = { live: true, table: +setup.table, variant: +setup.variant, level: setup.level, target: +setup.target };
+  const options = { live: true, table: +setup.table, variant: +setup.variant, levels: levels(), target: +setup.target };
   runMatch(options);
 }
 
-function showRecord() {
+/** The levels chosen for the seats after yours, as many as the table has. */
+const levels = () => ['level1', 'level2', 'level3'].slice(0, SEATS[setup.table] - 1).map((k) => setup[k]);
+/** Matches are counted by table, rules and opposition. Equal opponents count under their one level, as they always did. */
+const recordKey = (table, variant, all) => `${table}-${variant}-${all.every((l) => l === all[0]) ? all[0] : all.join('+')}`;
+
+function showLevels(changed = '') {
+  const all = levels(), teams = +setup.table === TEAMS;
+  document.querySelectorAll('.rival').forEach((row, i) => {
+    row.hidden = i >= all.length;
+    row.style.setProperty('--c', `var(--${teams && i === 1 ? 'you' : teams ? 's1' : `s${i + 1}`})`);
+    $('b', row).innerHTML = PEOPLE[i + 1] + (teams && i === 1 ? ' <small>partner</small>' : '');
+  });
+  $('#menu').style.setProperty('--absent', 3 - all.length);
+  $('.rivals legend').textContent = teams ? 'Partner and opponents' : all.length > 1 ? 'Opponents' : 'Opponent';
+  // With mixed levels the note explains the one just picked.
+  const same = all.every((l) => l === all[0]), i = Math.max(0, ['level1', 'level2', 'level3'].indexOf(changed));
+  $('#level-note').textContent = trouble || (same ? '' : `${PEOPLE[i + 1]}: `) + LEVEL_NOTES[same ? all[0] : all[i] ?? all[0]];
+}
+
+function showRecord(changed) {
   $('#rule-note').textContent = RULE_NOTES[setup.variant];
-  $('#level-note').textContent = LEVEL_NOTES[setup.level];
-  const [w, n] = record[`${setup.table}-${setup.variant}-${setup.level}`] ?? [0, 0];
+  showLevels(changed);
+  const [w, n] = record[recordKey(setup.table, setup.variant, levels())] ?? [0, 0];
   $('#record').textContent = n ? `You’ve won ${w} of ${n} ${n === 1 ? 'match' : 'matches'} at this table.` : '';
 }
 
@@ -417,7 +445,7 @@ const bind = (form, data, key, after) => {
   form.addEventListener('change', (e) => {
     data[e.target.name] = e.target.value;
     save(key, data);
-    after();
+    after(e.target.name);
   });
 };
 bind($('#setup'), setup, 'boneyard.setup', showRecord);
