@@ -2,7 +2,7 @@
 import * as T from '../vendor/three.js';
 import { TILES } from './tiles.js';
 
-const canvas = (w, h) => (globalThis.document ? Object.assign(document.createElement('canvas'), { width: w, height: h })
+export const canvas = (w, h) => (globalThis.document ? Object.assign(document.createElement('canvas'), { width: w, height: h })
   : new OffscreenCanvas(w, h)); // the table usually lives on a thread, where there is no document
 const rng = (s) => () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
 

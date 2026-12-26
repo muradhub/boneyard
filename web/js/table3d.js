@@ -4,14 +4,16 @@ import * as T from '../vendor/three.js';
 import { TILES } from './tiles.js';
 import { fitChain } from './layout.js';
 import { Governor, ratios } from './quality.js';
-import { LeafShade, TILE_SETS, contactShade, faceSpot, terrazzo, tileBack, tileFaces } from './textures.js';
+import { Painter, slowGraphics } from './soft.js';
+import { LeafShade, TILE_SETS, canvas, contactShade, faceSpot, terrazzo, tileBack, tileFaces } from './textures.js';
 
 const V = (x, y, z) => new T.Vector3(x, y, z);
 const THICK = 0.4, UP = V(0, 1, 0);
 // Just enough shine to look like stone. The faces take less than the rims: a reflection there washes out pips.
 const POLISH = { clearcoat: 0.25, clearcoatRoughness: 0.3, specularIntensity: 0.4 };
 const FACE_POLISH = { clearcoat: 0.06, clearcoatRoughness: 0.3, specularIntensity: 0.22 };
-const quick = (t) => 1 - (1 - t) ** 3; // sliding: answers at once
+const quick = (t) => 1 - (1 - t) ** 3; // under the pointer: answers at once
+const slide = (t) => quick(t ** 1.35); // along the table: no leap in the first frame, which looks like a dropped one
 const fly = (t) => t * t * (3 - 2 * t); // through the air: starts gently, so that it can be followed by eye
 
 const LIGHT = {
@@ -45,8 +47,12 @@ export class Table3D {
     this.size = size;
     this.hidden = hidden;
     this.speed = 1;
-    const r = (this.renderer = new T.WebGLRenderer({ canvas: el, antialias: true, powerPreference: 'high-performance' }));
-    r.shadowMap.enabled = true;
+    const soft = (this.soft = slowGraphics()); // no graphics chip to draw with: see soft.js
+    // Opaque, which three would not make it: the browser then need not blend a whole window with what is behind it.
+    const sheet = soft ? canvas(1, 1) : el;
+    const context = sheet.getContext('webgl2', { alpha: false, antialias: true, powerPreference: 'high-performance' });
+    const r = (this.renderer = new T.WebGLRenderer({ canvas: sheet, context }));
+    r.shadowMap.enabled = !soft;
     r.shadowMap.type = T.PCFShadowMap;
     r.shadowMap.autoUpdate = false; // #frame asks for new shadows when a tile that casts one has moved
     r.toneMapping = T.NeutralToneMapping;
@@ -58,15 +64,17 @@ export class Table3D {
     this.shade = new LeafShade();
     // Both live only on the graphics card, so they are made again if the browser takes it away for a while.
     const light = () => {
-      this.scene.environment = new T.PMREMGenerator(r).fromScene(new T.RoomEnvironment(), 0.04).texture;
+      if (!soft) this.scene.environment = new T.PMREMGenerator(r).fromScene(new T.RoomEnvironment(), 0.04).texture;
       this.shade.draw(r, 0);
+      this.painter?.relight();
       r.shadowMap.needsUpdate = true;
       this.wake();
     };
+    if (soft) this.painter = new Painter(el, this);
     light();
-    el.addEventListener('webglcontextrestored', light);
+    sheet.addEventListener('webglcontextrestored', light);
     this.sun = new T.SpotLight();
-    Object.assign(this.sun, { decay: 0, penumbra: 0.7, castShadow: true, map: this.shade.map });
+    Object.assign(this.sun, { decay: 0, penumbra: 0.7, castShadow: !soft, map: this.shade.map });
     this.sun.shadow.mapSize.set(1024, 1024);
     this.sun.shadow.radius = 2;
     // A tight depth range: with the default 0.5..500 the bias alone lifted shadows 0.4 units off their tiles.
@@ -74,6 +82,7 @@ export class Table3D {
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.02;
     this.scene.add(this.sky, this.sun, this.sun.target);
+    if (soft) this.scene.add((this.room = new T.HemisphereLight('#fff', '#fff'))); // in place of the surroundings
 
     const aniso = r.capabilities.getMaxAnisotropy();
     const top = new T.Mesh(new T.PlaneGeometry(90, 90),
@@ -199,11 +208,13 @@ export class Table3D {
     m.normalMap?.dispose();
     Object.assign(m, tileFaces(set, aniso), { roughness: set.rough });
     m.needsUpdate = true;
+    this.painter?.repaint();
     this.wake();
   }
 
   /** Draws everything once, hidden things too, so that no shader is first needed in the middle of a move. */
   #warm() {
+    if (this.soft) return;
     const was = [];
     this.scene.traverse((o) => {
       if (!o.isMesh) return;
@@ -219,6 +230,8 @@ export class Table3D {
   }
 
   setTime(name) {
+    if (name === this.time) return;
+    this.time = name;
     const l = LIGHT[name] ?? LIGHT.noon;
     this.sun.color.set(l.sun);
     this.sun.intensity = l.power;
@@ -228,8 +241,12 @@ export class Table3D {
     this.sky.groundColor.set(l.ground);
     this.sky.intensity = l.fill;
     this.scene.environmentIntensity = l.env;
-    this.scene.background = new T.Color(l.back);
+    this.renderer.setClearColor(l.back);
     this.renderer.shadowMap.needsUpdate = true;
+    if (this.soft) {
+      this.room.intensity = l.env * 4.7; // measured: what the surroundings add to a matt surface
+      this.painter.relight();
+    }
     this.wake();
   }
 
@@ -237,7 +254,10 @@ export class Table3D {
   setGraphics(mode) {
     this.graphics = mode;
     const least = this.ratios.length - 1, level = { high: 0, light: least }[mode] ?? Math.min(this.gov.level, least);
-    if (this.renderer.getPixelRatio() !== this.ratios[level]) this.renderer.setPixelRatio(this.ratios[level]);
+    if (this.renderer.getPixelRatio() !== this.ratios[level]) {
+      this.renderer.setPixelRatio(this.ratios[level]);
+      this.painter?.relight();
+    }
     this.wake();
   }
 
@@ -297,6 +317,7 @@ export class Table3D {
     c.updateProjectionMatrix();
     c.updateMatrixWorld();
     this.tilt = tilt;
+    this.painter?.relight();
     this.arrange(true);
   }
 
@@ -405,7 +426,9 @@ export class Table3D {
   #rackFrame(where) {
     if (this.portrait) {
       const x = { left: -0.62, top: 0, right: 0.62 }[where];
-      return { c: this.at(x, 0.76), run: V(1, 0, 0), out: V(0, 0, -1), room: 2.9, s: 0.62 };
+      // With three or four at the table their plates fill the top of the window, 70 px of it.
+      const y = this.racks.filter(Boolean).length > 1 ? Math.min(0.76, 1 - 196 / this.size.h) : 0.76;
+      return { c: this.at(x, y), run: V(1, 0, 0), out: V(0, 0, -1), room: 2.9, s: 0.62 };
     }
     if (where === 'top') return { c: this.at(this.shift, 0.8), run: V(1, 0, 0), out: V(0, 0, -1), room: 9, s: 0.86 };
     const side = where === 'left' ? -1 : 1;
@@ -479,6 +502,7 @@ export class Table3D {
 
   // ---------------------------------------------------------------- game events
   async deal({ hand, racks, yard }) {
+    const round = (this.round = {}); // whoever leaves in the middle of a deal starts another one
     this.chain = { first: null, left: [], right: [] };
     this.limit = undefined;
     this.playable = new Map();
@@ -498,6 +522,7 @@ export class Table3D {
     };
     const mixed = () => all.map((t) => [Math.random(), t]).sort((x, y) => x[0] - y[0]).map(([, t]) => t);
     await Promise.all(mixed().map((t, i) => this.#move(t, heap(i), { dur: 420, delay: i * 5, arc: 0.4 })));
+    if (round !== this.round) return;
     // Face down they all look alike, so swapping them unseen is what keeps anyone from following a
     // tile they saw last round into a new hand.
     this.#faces();
@@ -536,15 +561,17 @@ export class Table3D {
     this.#faces();
     const jobs = [];
     this.#placeChain((t, target) => jobs.push(t === tile // clicks as it lands, not when the whole chain has settled
-      ? this.#move(t, target, { dur: rackIndex == null ? 300 : 460, arc: 1.2 }).then(() => this.on.sound?.('place'))
-      : this.#move(t, target, { dur: 380, arc: 0 })));
-    this.#placeHand((t, target) => this.#move(t, target, { dur: 300, arc: 0 }));
-    this.#placeRacks((t, target) => this.#move(t, target, { dur: 300, arc: 0 }));
+      ? this.#move(t, target, { dur: rackIndex == null ? 380 : 500, arc: 1.2 }).then(() => this.on.sound?.('place'))
+      : this.#move(t, target, { dur: 460, arc: 0 })));
+    this.#placeHand((t, target) => this.#move(t, target, { dur: 380, arc: 0 }));
+    this.#placeRacks((t, target) => this.#move(t, target, { dur: 380, arc: 0 }));
     await Promise.all(jobs);
   }
 
   async draw(tiles, rackIndex) {
+    const { round } = this;
     for (const t of tiles) {
+      if (round !== this.round) return;
       this.yard.splice(this.yard.indexOf(t), 1);
       (rackIndex == null ? this.hand : this.racks[rackIndex].tiles).push(t);
       this.#faces();
@@ -790,10 +817,10 @@ export class Table3D {
       k.t += k.fresh ? Math.min(dt, 17) : dt;
       k.fresh = false;
       if (k.t < 0) continue;
-      const u = Math.min(1, k.t / k.dur), e = (k.arc ? fly : quick)(u);
+      const u = Math.min(1, k.t / k.dur), e = (k.arc ? fly : k.dur * this.speed < 200 ? quick : slide)(u);
       m.position.lerpVectors(k.p0, k.p, e);
       m.position.y += Math.sin(Math.PI * e) * k.arc;
-      m.quaternion.slerpQuaternions(k.q0, k.q, Math.min(1, e * 1.15));
+      m.quaternion.slerpQuaternions(k.q0, k.q, e);
       m.scale.setScalar(k.s0 + (k.s - k.s0) * e);
       this.renderer.shadowMap.needsUpdate ||= this.sheet || !this.hand.includes(m.userData.tile);
       if (u === 1) {
@@ -810,12 +837,13 @@ export class Table3D {
       this.stale ||= !this.calm;
     }
     // The leaves sway slowly: with nothing else going on, twelve frames a second are plenty.
-    const breeze = !this.calm && this.graphics !== 'light';
+    const breeze = !this.calm && !this.soft && this.graphics !== 'light';
     if (!moving && !this.stale && !(breeze && now - this.drawn > 80)) return;
     this.stale = false;
     this.drawn = now;
     if (breeze) this.shade.draw(this.renderer, now / 1000);
     this.#pose();
-    this.renderer.render(this.scene, this.camera);
+    if (this.soft) this.painter.draw();
+    else this.renderer.render(this.scene, this.camera);
   }
 }
