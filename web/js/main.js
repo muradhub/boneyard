@@ -1,7 +1,7 @@
 // Runs matches: turns, AI calls, plates, results. Rules live in engine.js, visuals behind table.js.
 import { Round, shuffledDeck, endsSum } from './engine.js';
-import { legalMask } from './encoder.js';
-import { TILES, TEAMS, SEATS, FIVES } from './tiles.js';
+import { legalMask, twin } from './encoder.js';
+import { TILES, TEAMS, SEATS, FIVES, moveOf, tileOf, endOf } from './tiles.js';
 import { Table } from './table.js';
 import { audio, setSound, sound } from './sound.js';
 import { setMusic } from './music.js';
@@ -22,7 +22,7 @@ const record = load('boneyard.record', {});
 const RULE_NOTES = [
   'Can’t play? Draw from the boneyard until you can.',
   'No drawing. If you can’t play, you knock.',
-  'Score whenever the open ends add up to a multiple of five.',
+  'Open ends adding up to a multiple of five score. The first double opens four ways.',
 ];
 const LEVEL_NOTES = {
   rookie: 'Drops its heaviest tile and blunders now and then.',
@@ -32,6 +32,7 @@ const LEVEL_NOTES = {
 };
 const PEOPLE = ['You', 'Vera', 'Otto', 'Nilo'];
 const LEVEL_NAMES = { rookie: 'Rookie', regular: 'Regular', shark: 'Shark', master: 'Master' };
+const SIDES = ['left', 'right', 'top', 'bottom'];
 const WHERE = { 2: ['you', 'top'], 3: ['you', 'left', 'right'], 4: ['you', 'left', 'top', 'right'] };
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -116,14 +117,16 @@ function say(m, s, text) {
   clearTimeout(el.timer);
   el.timer = setTimeout(() => el.classList.remove('on'), 1500 / table.speed + 400);
 }
+/** 'a, b and c' */
+const list = (items, word) => (items.length < 2 ? `${items[0]}` : `${items.slice(0, -1).join(', ')} ${word} ${items.at(-1)}`);
 /** What happened at the table, in words, for screen readers. Uses public information only. */
 function narrate(m, e) {
   const who = PEOPLE[e.seat], you = e.seat === 0, { round } = m;
-  const ends = `Open ends ${round.ends.join(' and ')}.`;
+  const ends = `Open ends ${list(round.ends, 'and')}.`;
   let text;
   if (e.type === 'play') {
     text = round.nPlayed === 1 ? `${who} led ${face(e.tile)}.`
-      : `${who} played ${face(e.tile)} on the ${e.side ? 'right' : 'left'} end. ${ends}`;
+      : `${who} played ${face(e.tile)} on the ${SIDES[e.side]} end. ${ends}`;
   } else if (e.type === 'draw') {
     text = you ? `You drew ${e.tiles.map(face).join(', ')}.`
       : `${who} drew ${e.tiles.length} ${e.tiles.length === 1 ? 'tile' : 'tiles'}.`;
@@ -169,14 +172,15 @@ const over = (m) => m !== match;
 async function runMatch(options) {
   const m = (match = {
     ...options, n: SEATS[options.table], teams: options.table === TEAMS, scores: [], banked: false,
-    where: WHERE[SEATS[options.table]], agree: [0, 0],
+    where: WHERE[SEATS[options.table]], agree: [0, 0], hints: 0, allHints: 0,
   });
   m.scores = new Array(m.n).fill(0);
   let starter = Math.floor(Math.random() * m.n);
   for (;;) {
-    const round = (m.round = new Round({ variant: m.variant, table: m.table, deck: shuffledDeck(), starter }));
+    const round = (m.round = new Round({ variant: m.variant, table: m.table, deck: shuffledDeck(), starter, cross: m.variant === FIVES }));
     m.banked = false;
     m.agree = [0, 0];
+    m.hints = 0;
     lastRead = null;
     if (m.live && !m.plates) seatPlates(m);
     refresh(m);
@@ -185,7 +189,7 @@ async function runMatch(options) {
     if (m.live) await wait(160);
     if (over(m)) return;
     await table.deal({
-      hand: round.hands[0], yard: round.yard,
+      hand: round.hands[0], yard: round.yard, cross: Boolean(round.cross),
       racks: round.hands.slice(1).map((tiles, i) => ({ tiles, where: m.where[i + 1] })),
     });
     if (over(m)) return;
@@ -194,7 +198,7 @@ async function runMatch(options) {
       refresh(m);
       const action = round.cur === 0 && m.live ? await yourMove(m) : await theirMove(m);
       if (over(m)) return;
-      await show(m, round.play(action >> 1, action & 1));
+      await show(m, round.play(tileOf(action), endOf(action)));
       if (over(m)) return;
     }
     refresh(m);
@@ -214,6 +218,7 @@ async function runMatch(options) {
       if (over(m)) return;
       if (finished) {
         m.scores.fill(0);
+        m.allHints = 0;
         starter = Math.floor(Math.random() * m.n);
       }
     }
@@ -242,10 +247,11 @@ function yourMove(m) {
   const options = new Map(round.hands[0].map((t) => [t, round.sides(t)]).filter(([, s]) => s.length));
   table.allow(options);
   if (m.variant === FIVES && round.nPlayed) {
-    prompt(`Your turn. Ends add up to ${endsSum(view.ends, view.endDouble, round.nPlayed)}.`, 2600);
+    prompt(`Your turn. Ends add up to ${endsSum(view.ends, view.endDouble, round.nPlayed, view.cross?.bare)}.`, 2600);
   } else if (round.nPlayed) prompt('Your turn', 1200);
   $('#btn-hint').disabled = false;
   const several = legalMask(view).reduce((a, b) => a + b, 0) > 1;
+  let hinted = false;
   const advice = several ? ask(view, 'shark') : null;
   return new Promise((done) => {
     const play = (tile, side) => {
@@ -258,28 +264,36 @@ function yourMove(m) {
       prompt('');
       advice?.then(({ probs, action }) => {
         if (!probs) return;
-        const same = tile === action >> 1 && (side === (action & 1) || view.ends[0] === view.ends[1]);
+        const same = tile === tileOf(action) && (view.nPlayed === 0 || twin(view, side) === twin(view, endOf(action)));
         m.agree[0] += same;
         m.agree[1]++;
       });
-      done(tile * 2 + side);
+      done(moveOf(tile, side));
     };
     table.on.play = play;
-    table.on.refused = (t) => prompt(`${face(t)} doesn’t fit ${view.ends[0] === view.ends[1] ? view.ends[0] : view.ends.join(' or ')}.`, 1600);
+    table.on.refused = (t) => prompt(`${face(t)} doesn’t fit ${list([...new Set(view.ends)], 'or')}.`, 1600);
     m.hint = async () => {
       if (!advice) return prompt('That’s your only move.', 1800);
       const { action, probs } = await advice;
       if (m.hint == null) return;
       if (!probs) return prompt('Hints need the trained network, which did not load.', 2600);
-      const t = action >> 1, end = round.nPlayed && options.get(t).length > 1 ? ` on the ${view.ends[action & 1]}` : '';
-      table.pick(t);
+      const t = tileOf(action), side = endOf(action), value = view.ends[side];
+      const alike = options.get(t).filter((s) => view.ends[s] === value).some((s) => twin(view, s) !== twin(view, side));
+      const end = round.nPlayed && options.get(t).length > 1 ? ` on the ${alike ? `${SIDES[side]} ` : ''}${value}` : '';
+      if (!hinted) {
+        hinted = true; // asking again on the same turn is still one hint
+        m.hints++;
+        m.allHints++;
+      }
+      await table.pick(t); // it may ask which end: the hint answers that, so it comes after
+      if (m.hint == null) return;
       prompt(`The AI would play ${face(t)}${end} (${Math.round(probs[action] * 100)}% sure).`, 4200);
     };
     $('#keys').innerHTML = '';
     for (const [t, sides] of options) for (const s of sides) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.textContent = round.nPlayed ? `Play ${face(t)} on the ${s ? 'right' : 'left'} end, ${view.ends[s]}` : `Lead ${face(t)}`;
+      b.textContent = round.nPlayed ? `Play ${face(t)} on the ${SIDES[s]} end, ${view.ends[s]}` : `Lead ${face(t)}`;
       b.onfocus = () => b.matches(':focus-visible') && table.pick(t);
       b.onclick = () => play(t, s);
       $('#keys').append(b);
@@ -344,13 +358,17 @@ function result(m, finished) {
     const gain = m.teams ? round.points[s] + round.points[s + 2] : round.points[s];
     const name = m.teams ? ['You and Otto', 'Vera and Nilo'][s] : PEOPLE[s];
     const color = ['--you', '--s1', '--s2', '--s3'][s];
-    return `<li style="--c:var(${color})"${s === champion ? ' class="champion"' : ''}><b>${name}</b><span class="gain">${gain ? `+${gain}` : ''}</span><span class="sum">${total(m, s)}</span></li>`;
+    const used = finished ? m.allHints : m.hints, about = `${used} ${used === 1 ? 'hint' : 'hints'} used this ${finished ? 'match' : 'round'}`;
+    const hints = s ? '' : `<span class="hints" role="img" aria-label="${about}" title="${about}">${$('#btn-hint svg').outerHTML}${used}</span>`;
+    return `<li style="--c:var(${color})"${s === champion ? ' class="champion"' : ''}><b>${name}</b>${hints}<span class="gain">${gain ? `+${gain}` : ''}</span><span class="sum">${total(m, s)}</span></li>`;
   }).join('');
   $('.agree', el).textContent = tally + (m.agree[1]
     ? `You and the AI agreed on ${m.agree[0]} of your ${m.agree[1]} choices.` : '');
   el.classList.toggle('match-over', finished);
-  const go = $('button', el);
-  go.textContent = finished ? 'New match' : 'Next round';
+  const go = $('.primary', el), home = $('.home', el);
+  go.textContent = finished ? 'Play again' : 'Next round';
+  home.hidden = !finished;
+  home.onclick = openMenu;
   return new Promise((done) => {
     m.close = () => { el.hidden = true; frameTable(); done(); };
     // Give people a moment to look at the hands that were just turned over.

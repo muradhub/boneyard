@@ -1,21 +1,22 @@
 // View -> network features. Mirrors domino/obs.py; checked by web/tests/parity.test.js.
-import { TILES, PIPS, HAS, FIVES } from './tiles.js';
+import { TILES, PIPS, HAS, FIVES, moveOf } from './tiles.js';
 import { endsSum } from './engine.js';
 
 export const OBS_DIM = 286;
 
-/** 56 flags (tile * 2 + side). Interchangeable placements are listed once, on side 0. */
+/** The first side on which a tile does exactly the same as on side s. */
+export function twin(v, s) {
+  const bare = (k) => Boolean(v.cross?.bare.includes(k));
+  return v.ends.findIndex((x, k) => x === v.ends[s] &&
+    (v.variant !== FIVES || (v.endDouble[k] === v.endDouble[s] && bare(k) === bare(s))));
+}
+
+/** A flag per move (see moveOf): 56, or 112 with four ends. Interchangeable placements are listed
+ *  once, on the lower side. */
 export function legalMask(v) {
-  const m = new Uint8Array(56);
-  const same = v.ends[0] === v.ends[1] &&
-    (v.variant !== FIVES || v.endDouble[0] === v.endDouble[1]);
-  for (const t of v.hand) {
-    if (v.nPlayed === 0) m[t * 2] = 1;
-    else {
-      if (HAS[v.ends[0]][t]) m[t * 2] = 1;
-      if (HAS[v.ends[1]][t] && !same) m[t * 2 + 1] = 1;
-    }
-  }
+  const m = new Uint8Array(v.ends.length > 2 ? 112 : 56);
+  const sides = v.nPlayed ? [...v.ends.keys()].filter((s) => twin(v, s) === s) : [0];
+  for (const t of v.hand) for (const s of sides) if (!v.nPlayed || HAS[v.ends[s]][t]) m[moveOf(t, s)] = 1;
   return m;
 }
 
@@ -25,6 +26,16 @@ export function unseenTiles(v) {
   for (const t of v.hand) u[t] = 0;
   for (const seat of v.playedBy) for (const t of seat) u[t] = 0;
   return u;
+}
+
+const ENDS = 168;
+/** Writes the first two ends of `at` into the features. */
+export function pointEnds(x, { ends, endDouble }) {
+  x.fill(0, ENDS, ENDS + 16);
+  for (let s = 0; s < 2; s++) {
+    if (ends[s] < 7) x[ENDS + 7 * s + ends[s]] = 1;
+    x[ENDS + 14 + s] = endDouble[s] ? 1 : 0;
+  }
 }
 
 export function encode(v, x = new Float32Array(OBS_DIM)) {
@@ -51,11 +62,10 @@ export function encode(v, x = new Float32Array(OBS_DIM)) {
   }
   o += 28;
   const empty = v.nPlayed === 0;
-  for (let s = 0; s < 2; s++, o += 7) if (v.ends[s] < 7) x[o + v.ends[s]] = 1;
-  x[o++] = v.endDouble[0] ? 1 : 0;
-  x[o++] = v.endDouble[1] ? 1 : 0;
+  pointEnds(x, v);
+  o = ENDS + 16;
   x[o++] = empty ? 1 : 0;
-  const sum = endsSum(v.ends, v.endDouble, v.nPlayed);
+  const sum = endsSum(v.ends, v.endDouble, v.nPlayed, v.cross?.bare);
   if (!empty) x[o + (sum % 5)] = 1;
   o += 5;
   x[o++] = sum / 24;

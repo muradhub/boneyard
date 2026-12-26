@@ -1,4 +1,5 @@
-// One round of dominoes. Same rules as domino/env.py; parity is tested against it.
+// One round of dominoes. Same rules as domino/env.py; parity is tested against it. The four-ended
+// chain (`cross`) is the one rule Python does not have: the network never trained with it.
 import { TILES, PIPS, HAS, BLOCK, FIVES, TEAMS, SEATS, UNKNOWN, handSize } from './tiles.js';
 
 export function shuffledDeck(random = Math.random) {
@@ -10,15 +11,44 @@ export function shuffledDeck(random = Math.random) {
   return d;
 }
 
-/** Open pip count as used by Fives. A lone double counts once, not twice. */
-export function endsSum(ends, endDouble, nPlayed) {
+/** Open pip count as used by Fives. A lone double counts once, not twice, and the sides of the
+ *  first double (`bare`) count for nothing until a tile lies there. */
+export function endsSum(ends, endDouble, nPlayed, bare = []) {
   if (nPlayed === 0) return 0;
   if (nPlayed === 1 && endDouble[0]) return ends[0] * 2;
-  return ends[0] * (endDouble[0] ? 2 : 1) + ends[1] * (endDouble[1] ? 2 : 1);
+  return ends.reduce((sum, v, s) => sum + (bare.includes(s) ? 0 : v * (endDouble[s] ? 2 : 1)), 0);
+}
+
+/**
+ * The chain after `tile` goes on `side`. With four ends, the first double becomes the spinner; once
+ * it has a neighbour on both sides (`need` is empty) two more ends open, above and below it.
+ */
+export function extend({ ends, endDouble, nPlayed, cross }, tile, side) {
+  const [a, b] = TILES[tile], double = a === b, first = nPlayed === 0;
+  const next = {
+    ends: first ? [a, b] : ends.map((v, s) => (s !== side ? v : a === v ? b : a)),
+    endDouble: first ? [double, double] : endDouble.map((d, s) => (s === side ? double : d)),
+    nPlayed: nPlayed + 1,
+    cross: cross && { spinner: cross.spinner, need: [...cross.need], bare: cross.bare.filter((s) => s !== side) },
+  };
+  const c = next.cross;
+  if (!c) return next;
+  if (c.spinner < 0) {
+    if (double) [c.spinner, c.need] = [tile, first ? [0, 1] : [side]];
+  } else if (c.need.includes(side)) {
+    c.need = c.need.filter((s) => s !== side);
+    if (!c.need.length) {
+      const v = TILES[c.spinner][0];
+      next.ends.push(v, v);
+      next.endDouble.push(false, false);
+      c.bare = [2, 3];
+    }
+  }
+  return next;
 }
 
 export class Round {
-  constructor({ variant, table, deck = shuffledDeck(), starter = 0 }) {
+  constructor({ variant, table, deck = shuffledDeck(), starter = 0, cross = false }) {
     this.variant = variant;
     this.table = table;
     this.n = SEATS[table];
@@ -29,6 +59,7 @@ export class Round {
     this.ends = [7, 7];
     this.endDouble = [false, false];
     this.nPlayed = 0;
+    this.cross = cross ? { spinner: -1, need: [], bare: [] } : null; // public, like the ends
     this.since = Array.from({ length: this.n }, () => new Array(7).fill(UNKNOWN));
     this.cur = starter;
     this.points = new Array(this.n).fill(0);
@@ -42,32 +73,24 @@ export class Round {
   }
 
   canPlay(seat) {
-    return this.hands[seat].some((t) => this.fits(t, 0) || this.fits(t, 1));
+    return this.hands[seat].some((t) => this.ends.some((_, s) => this.fits(t, s)));
   }
 
-  /** Sides (0 left, 1 right) a tile may go on. */
+  /** Sides (0 left, 1 right, 2 above and 3 below the first double) a tile may go on. */
   sides(tile) {
     if (this.nPlayed === 0) return [0];
-    return [0, 1].filter((s) => this.fits(tile, s));
+    return [...this.ends.keys()].filter((s) => this.fits(tile, s));
   }
 
   /** Current seat plays a tile. Returns the public events in order. */
   play(tile, side) {
     const p = this.cur, hand = this.hands[p], at = hand.indexOf(tile);
-    if (this.over || at < 0 || !this.fits(tile, side)) throw new Error('illegal move');
-    const [a, b] = TILES[tile];
+    if (this.over || at < 0 || !(side in this.ends) || !this.fits(tile, side)) throw new Error('illegal move');
     hand.splice(at, 1);
     this.playedBy[p].push(tile);
-    if (this.nPlayed === 0) {
-      this.ends = [a, b];
-      this.endDouble = [a === b, a === b];
-    } else {
-      this.ends[side] = a === this.ends[side] ? b : a;
-      this.endDouble[side] = a === b;
-    }
-    this.nPlayed++;
+    Object.assign(this, extend(this, tile, side));
     const events = [{ type: 'play', seat: p, tile, side }];
-    const s = endsSum(this.ends, this.endDouble, this.nPlayed);
+    const s = endsSum(this.ends, this.endDouble, this.nPlayed, this.cross?.bare);
     if (this.variant === FIVES && s > 0 && s % 5 === 0) {
       this.points[p] += s;
       events.push({ type: 'score', seat: p, points: s });
@@ -88,7 +111,7 @@ export class Round {
       }
       const known = this.since[this.cur];
       for (let v = 0; v < 7; v++) known[v] = Math.min(UNKNOWN, known[v] + drawn.length);
-      known[this.ends[0]] = known[this.ends[1]] = 0;
+      for (const v of this.ends) known[v] = 0;
       if (drawn.length) events.push({ type: 'draw', seat: this.cur, tiles: drawn });
       if (this.canPlay(this.cur)) return events;
       events.push({ type: 'pass', seat: this.cur });
@@ -149,6 +172,7 @@ export class Round {
       endDouble: [...this.endDouble],
       nPlayed: this.nPlayed,
       boneyard: this.yard.length,
+      ...(this.cross && { cross: { ...this.cross, need: [...this.cross.need], bare: [...this.cross.bare] } }),
     };
   }
 }

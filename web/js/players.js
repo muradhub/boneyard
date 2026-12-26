@@ -1,7 +1,7 @@
 // AI players. Every one of them is a function of a redacted view (see Round.view).
-import { TILES, PIPS, HAS, FIVES, TEAMS, REWARD_SCALE } from './tiles.js';
-import { Round, endsSum } from './engine.js';
-import { encode, legalMask, unseenTiles } from './encoder.js';
+import { TILES, PIPS, HAS, FIVES, TEAMS, REWARD_SCALE, moveOf, tileOf, endOf } from './tiles.js';
+import { Round, endsSum, extend } from './engine.js';
+import { encode, legalMask, pointEnds, twin, unseenTiles } from './encoder.js';
 import { softmaxLegal } from './net.js';
 
 const argmax = (a, ok) => {
@@ -16,33 +16,29 @@ const sample = (p, u) => {
 
 /** Sheds the heaviest tile and sometimes just plays anything. */
 export function rookie(v, random = Math.random) {
-  const legal = legalMask(v), score = new Float32Array(56);
+  const legal = legalMask(v), score = new Float32Array(legal.length);
   const wild = random() < 0.35;
-  for (let i = 0; i < 56; i++) score[i] = (wild ? 0 : PIPS[i >> 1]) + random();
+  for (let i = 0; i < score.length; i++) score[i] = (wild ? 0 : PIPS[tileOf(i)]) + random();
   return argmax(score, legal);
 }
 
 /** The heuristic club player from domino/bots.py. */
 export function club(v, random = Math.random) {
-  const legal = legalMask(v), score = new Float32Array(56);
+  const legal = legalMask(v), score = new Float32Array(legal.length);
   const suits = Array.from({ length: 7 }, (_, s) => v.hand.filter((t) => HAS[s][t]).length);
-  for (let i = 0; i < 56; i++) {
+  for (let i = 0; i < legal.length; i++) {
     if (!legal[i]) continue;
-    const t = i >> 1, side = i & 1, [a, b] = TILES[t], dbl = a === b, first = v.nPlayed === 0;
-    const now = first ? b : a === v.ends[side] ? b : a;
-    const other = first ? a : v.ends[1 - side];
+    const t = tileOf(i), dbl = TILES[t][0] === TILES[t][1], then = extend(v, t, endOf(i));
     const after = (s) => Math.min(3, suits[s] - (HAS[s][t] ? 1 : 0));
-    const mobility = after(now) + (now !== other ? after(other) : 0);
+    const mobility = [...new Set(then.ends)].reduce((sum, s) => sum + after(s), 0);
     const stuck = (r) => {
       if (r >= v.n) return 0;
       const c = v.counts[r], miss = (s) => 1 - Math.min(v.since[r][s], c) / Math.max(1, c);
-      return miss(now) * miss(other);
+      return then.ends.reduce((p, s) => p * miss(s), 1);
     };
     const teams = v.table === TEAMS;
     const rivals = stuck(1) + (teams ? 0 : 0.5 * stuck(2)) + 0.5 * stuck(3);
-    const ends = side === 0 ? [now, other] : [other, now];
-    const dd = side === 0 ? [dbl, v.endDouble[1]] : [v.endDouble[0], dbl];
-    const sum = first ? a + b : endsSum(ends, dd, v.nPlayed + 1);
+    const sum = endsSum(then.ends, then.endDouble, then.nPlayed, then.cross?.bare);
     const pts = v.variant === FIVES && sum % 5 === 0 ? sum : 0;
     score[i] = 0.06 * PIPS[t] + 0.6 * dbl + 0.45 * mobility + 1.1 * rivals -
       (teams ? 0.8 * stuck(2) : 0) + 0.3 * pts + random() * 1e-3;
@@ -50,10 +46,46 @@ export function club(v, random = Math.random) {
   return argmax(score, legal);
 }
 
+/** Fives points for the ends a move leaves. */
+const fivesPoints = (then) => {
+  const sum = endsSum(then.ends, then.endDouble, then.nPlayed, then.cross?.bare);
+  return sum % 5 ? 0 : sum;
+};
+
+/**
+ * What the network makes of a view: a number per move, and its read. It trained with two ends. With
+ * four, it is shown the end that takes most of the hand paired with each of the others in turn. That
+ * shared end brings the answers to one scale, and points are counted over all the ends, not the pair.
+ */
+export function judge(net, v, x, wantRead = true) {
+  if (v.ends.length < 3) return net.forward(encode(v, x), wantRead);
+  x = encode(v, x);
+  const sides = [...v.ends.keys()].filter((s) => twin(v, s) === s);
+  const fits = new Map(sides.map((s) => [s, v.hand.filter((t) => HAS[v.ends[s]][t])]));
+  const hub = sides.reduce((a, b) => (fits.get(b).length > fits.get(a).length ? b : a));
+  let others = sides.filter((s) => s !== hub && (wantRead || fits.get(s).length));
+  if (!others.length) others = [sides.find((s) => s !== hub) ?? hub];
+  const logits = new Float32Array(112), read = new Float32Array(112);
+  for (const other of others) {
+    const pair = [hub, other], two = { ends: pair.map((s) => v.ends[s]), endDouble: pair.map((s) => v.endDouble[s]), nPlayed: v.nPlayed };
+    pointEnds(x, two);
+    const out = net.forward(x, wantRead);
+    if (wantRead) for (let i = 0; i < 112; i++) read[i] += out.read[i] / others.length;
+    const alike = twin(two, 1) === 0; // then the network names the first end only
+    const says = (t, k) => out.logits[t * 2 + (alike ? 0 : k)] +
+      (out.move[4] * (fivesPoints(extend(v, t, pair[k])) - fivesPoints(extend(two, t, k)))) / 24;
+    const own = fits.get(hub).map((t) => says(t, 0));
+    const level = own.length ? own.reduce((p, q) => p + q, 0) / own.length : 0;
+    fits.get(hub).forEach((t, i) => { logits[moveOf(t, hub)] += (own[i] - level) / others.length; });
+    if (other !== hub) for (const t of fits.get(other)) logits[moveOf(t, other)] = says(t, 1) - level;
+  }
+  return { logits, read };
+}
+
 /** The trained policy on its own. Also returns move odds and its read of hidden tiles. */
 export function consult(net, v) {
   const legal = legalMask(v);
-  const { logits, read } = net.forward(encode(v));
+  const { logits, read } = judge(net, v);
   const probs = softmaxLegal(logits, legal);
   return { action: argmax(logits, legal), probs, legal, read: tileOdds(v, read) };
 }
@@ -136,6 +168,7 @@ function imaginedRound(v, owner, yard) {
   const r = Object.create(Round.prototype);
   Object.assign(r, {
     variant: v.variant, table: v.table, n: v.n, cur: 0, nPlayed: v.nPlayed,
+    cross: v.cross && { ...v.cross }, // extend() replaces what is inside, never changes it
     hands: Array.from({ length: v.n }, (_, s) => (s === 0 ? [...v.hand] : [])),
     playedBy: v.playedBy.slice(0, v.n).map((x) => [...x]),
     since: v.since.slice(0, v.n).map((x) => [...x]),
@@ -171,11 +204,12 @@ export function lookahead(net, v, {
   const t0 = performance.now();
   const base = consult(net, v);
   let moves = [];
-  for (let i = 0; i < 56; i++) if (base.legal[i]) moves.push(i);
+  const size = base.legal.length;
+  for (let i = 0; i < size; i++) if (base.legal[i]) moves.push(i);
   if (moves.length < 2 || worlds < 1) return { ...base, worlds: 0 };
   const { sampleDeal, unique } = dealer(v, base.read), x = new Float32Array(286);
-  const total = new Float64Array(56), value = new Float64Array(56), q = new Float64Array(56);
-  const squaredGap = adaptive ? new Float64Array(56 * 56) : null;
+  const total = new Float64Array(size), value = new Float64Array(size), q = new Float64Array(size);
+  const squaredGap = adaptive ? new Float64Array(size * size) : null;
   const bias = Float64Array.from(base.probs, (p) => prior * Math.max(-10, Math.log(p + 1e-9)) / 3);
   let best = base.action;
   let done = 0;
@@ -192,7 +226,7 @@ export function lookahead(net, v, {
       const r = imaginedRound(v, owner, yard);
       let act = m;
       for (;;) {
-        r.play(act >> 1, act & 1);
+        r.play(tileOf(act), endOf(act));
         if (r.over) break;
         const w = r.view(), legal = legalMask(w);
         const only = legal.indexOf(1);
@@ -200,7 +234,7 @@ export function lookahead(net, v, {
           act = only;
         } else {
           exact = false;
-          act = sample(softmaxLegal(net.forward(encode(w, x), false).logits, legal), random());
+          act = sample(softmaxLegal(judge(net, w, x, false).logits, legal), random());
         }
       }
       value[m] = payoff(r);
@@ -216,13 +250,13 @@ export function lookahead(net, v, {
     if (!adaptive) continue;
     for (let i = 0; i < moves.length; i++) for (let j = i + 1; j < moves.length; j++) {
       const a = moves[i], b = moves[j];
-      squaredGap[a * 56 + b] += (value[a] - value[b]) ** 2;
+      squaredGap[a * size + b] += (value[a] - value[b]) ** 2;
     }
     if (done >= 32 && done % 16 === 0) {
       moves = moves.filter((m) => {
         if (m === best) return true;
         const sum = total[best] - total[m];
-        const sq = squaredGap[Math.min(best, m) * 56 + Math.max(best, m)];
+        const sq = squaredGap[Math.min(best, m) * size + Math.max(best, m)];
         // Paired standard error with a variance floor for rare outcomes.
         const se = Math.sqrt(Math.max(0.04, (sq - sum * sum / done) / (done - 1)) / done);
         return q[best] - q[m] <= 0.04 + 3 * se;

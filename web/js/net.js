@@ -210,10 +210,10 @@ export class PolicyNet {
 
 /** Probabilities over the legal actions. */
 export function softmaxLegal(logits, legal, temperature = 1) {
-  const p = new Float32Array(56);
+  const n = legal.length, p = new Float32Array(n);
   let top = -Infinity, sum = 0;
-  for (let i = 0; i < 56; i++) if (legal[i] && logits[i] > top) top = logits[i];
-  for (let i = 0; i < 56; i++) if (legal[i]) sum += p[i] = Math.exp((logits[i] - top) / temperature);
-  for (let i = 0; i < 56; i++) p[i] /= sum;
+  for (let i = 0; i < n; i++) if (legal[i] && logits[i] > top) top = logits[i];
+  for (let i = 0; i < n; i++) if (legal[i]) sum += p[i] = Math.exp((logits[i] - top) / temperature);
+  for (let i = 0; i < n; i++) p[i] /= sum;
   return p;
 }

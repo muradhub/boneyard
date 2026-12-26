@@ -3,6 +3,8 @@
 import * as T from '../vendor/three.js';
 import { TILES } from './tiles.js';
 import { fitChain } from './layout.js';
+
+const ARMS = ['left', 'right', 'up', 'down']; // by side, as in engine.js
 import { Governor, ratios } from './quality.js';
 import { Painter, slowGraphics } from './soft.js';
 import { LeafShade, TILE_SETS, canvas, contactShade, faceSpot, terrazzo, tileBack, tileFaces } from './textures.js';
@@ -149,7 +151,7 @@ export class Table3D {
       return m;
     });
 
-    this.ghosts = [0, 1].map((side) => {
+    this.ghosts = ARMS.map((_, side) => {
       const m = new T.Mesh(new T.RoundedBoxGeometry(1.96, 0.1, 0.96, 3, 0.05),
         new T.MeshBasicMaterial({ color: '#ffc21a', transparent: true, opacity: 0.55 }));
       m.visible = false;
@@ -158,7 +160,7 @@ export class Table3D {
       return m;
     });
 
-    this.chain = { first: null, left: [], right: [] };
+    this.chain = { first: null, left: [], right: [], up: [], down: [] };
     this.hand = [];
     this.racks = [];
     this.yard = [];
@@ -493,7 +495,7 @@ export class Table3D {
   /** A ripple along the chain, for a match won. */
   cheer() {
     if (this.calm) return;
-    const order = [...this.chain.left].reverse().concat(this.chain.first, this.chain.right);
+    const { first, left, right, up, down } = this.chain, order = [...left].reverse().concat(first, right, [...up].reverse(), down);
     order.forEach((tile, i) => {
       const m = this.tiles[tile];
       this.#move(tile, { p: m.position.clone(), q: m.quaternion.clone(), s: m.scale.x }, { dur: 420 * this.speed, delay: i * 55 * this.speed, arc: 0.9, hop: true }); // same pace at any speed
@@ -501,9 +503,11 @@ export class Table3D {
   }
 
   // ---------------------------------------------------------------- game events
-  async deal({ hand, racks, yard }) {
+  /** cross: the first double grows arms upwards and downwards too. */
+  async deal({ hand, racks, yard, cross = false }) {
     const round = (this.round = {}); // whoever leaves in the middle of a deal starts another one
-    this.chain = { first: null, left: [], right: [] };
+    this.chain = { first: null, left: [], right: [], up: [], down: [] };
+    this.cross = cross;
     this.limit = undefined;
     this.playable = new Map();
     this.picked = this.hot = null;
@@ -545,7 +549,7 @@ export class Table3D {
   /** Draws only the faces a player may see: your hand, the chain and opened hands. */
   #faces() {
     const { hand, chain, racks } = this;
-    const open = new Set([...hand, chain.first, ...chain.left, ...chain.right, ...racks.flatMap((r) => (r?.open ? r.tiles : []))]);
+    const open = new Set([...hand, chain.first, ...ARMS.flatMap((arm) => chain[arm]), ...racks.flatMap((r) => (r?.open ? r.tiles : []))]);
     this.tiles.forEach((m, i) => { m.userData.open = open.has(i); });
     this.wake();
   }
@@ -554,7 +558,8 @@ export class Table3D {
     const from = rackIndex == null ? this.hand : this.racks[rackIndex].tiles;
     from.splice(from.indexOf(tile), 1);
     if (this.chain.first == null) this.chain.first = tile;
-    else this.chain[side ? 'right' : 'left'].push(tile);
+    else this.chain[ARMS[side]].push(tile);
+    if (this.cross && this.chain.spinner == null && TILES[tile][0] === TILES[tile][1]) this.chain.spinner = tile;
     this.picked = this.hot = this.drag = null;
     this.playable = new Map();
     this.showGhosts(null);

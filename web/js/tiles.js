@@ -12,4 +12,10 @@ export const SEATS = [2, 3, 4, 4];
 export const REWARD_SCALE = [25, 40, 60, 40];
 export const UNKNOWN = 28;
 
+// A move is one number: tile * 2 + side for the left (0) and right (1) end, as in Python. The two ends
+// above (2) and below (3) the first double, which only the browser game has, follow 56 later.
+export const moveOf = (tile, side) => tile * 2 + (side & 1) + (side > 1 ? 56 : 0);
+export const tileOf = (move) => (move % 56) >> 1;
+export const endOf = (move) => (move & 1) + (move > 55 ? 2 : 0);
+
 export const handSize = (variant, table) => (table === DUEL || variant === BLOCK ? 7 : 5);
