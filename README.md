@@ -11,6 +11,8 @@ Dominoes in the browser against an AI that learned by playing itself. It never s
 - A hint button, and "Their read": what an opponent thinks you hold, worked out from play alone
 - No account, no server and no build step. The network is a 1.25 MB file that runs on your own machine
 
+A personal project by [muradhub](https://github.com/muradhub), enhanced with AI coding agents.
+
 | Four players, evening, "Their read" open | On a phone-sized screen |
 |---|---|
 | ![Four players in the evening theme](docs/four-players.jpg) | <img src="docs/phone.jpg" alt="The phone layout" width="220"> |
@@ -99,8 +101,11 @@ The published network took 400 million decisions, about 88 minutes of training o
 - **Table** (`web/js/table3d.js`): three.js on its own thread. It draws only when something changed, to stay smooth on
   integrated graphics.
 
-[`report.md`](report.md) lists everything the coding agents suggested along the way, with the evidence and whether it was
-accepted.
+## Enhanced with AI agents
+
+AI coding agents were set to work on separate parts of the project: finding bugs, faster learning, a faster browser AI,
+smoother animation, and checking that nothing cheats. Each had to back its ideas with a test or a short experiment, and
+many ideas were turned down. [`report.md`](report.md) lists every suggestion, the evidence, and what was decided.
 
 ## Known limits
 

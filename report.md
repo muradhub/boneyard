@@ -3,7 +3,7 @@
 What each coding agent proposed, why, what the evidence said, and what was decided.
 
 Every agent worked in its own clone, had to back each idea with a test or a short experiment, and was told to report
-failed ideas too. The lead (Claude Opus 5.6) read every diff, re-ran the tests and made the accept/reject calls.
+failed ideas too. The lead agent read every diff, re-ran the tests and made the accept/reject calls.
 
 **Rule for everyone, human request:** strict POMDP. No player, critic, training target or search may use opponents'
 hands or the boneyard order. `tests/test_no_leak.py` and `web/tests/no_leak.test.js` reshuffle all hidden tiles and
