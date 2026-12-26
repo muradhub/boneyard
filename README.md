@@ -7,8 +7,10 @@ Dominoes in the browser against an AI that learned by playing itself. It never s
 ![A 1v1 game in progress](docs/duel.jpg)
 
 - Three rule sets (Draw, Block and Fives) at four tables (1v1, 3 players, 4 players, 2v2 teams)
+- In Fives the first double opens four ways, so there can be four ends to play on and to count
 - Four levels, from Rookie to Master, picked separately for everyone else at the table, your partner included
-- A hint button, and "Their read": what an opponent thinks you hold, worked out from play alone
+- A hint button, and "Their read": what an opponent thinks you hold, worked out from play alone.
+  The hints you used stand beside your score after each round
 - Quiet background music, electric piano and strings, composed as you play
 - No account, no server and no build step. The network is a 1.25 MB file that runs on your own machine
 
@@ -56,9 +58,22 @@ The ± is one standard error; for the match column it is about one percentage po
 network in each seat, so lucky hands largely cancel out: 4,096 deals and 2,048 matches per row against Club, 2,048 deals
 against Expert.
 
+**Four ends in Fives.** The rows above, and all of the training, use the simpler chain with two ends. In the browser the
+first double opens four ways, and the network copes without having been retrained: it is shown the ends two at a time,
+and points are counted over all of them. It keeps most of its lead over Club (points per deal, network and Club in
+alternate seats, 2,500 deals per table, both columns on the same deals):
+
+| Fives | Two ends | Four ends |
+|---|---|---|
+| 1v1 | +7.9 ± 0.4 | +5.4 ± 0.4 |
+| 3 players | +4.5 ± 0.5 | +4.3 ± 0.4 |
+| 4 players | +5.3 ± 0.6 | +4.9 ± 0.5 |
+| 2v2 | +5.5 ± 0.4 | +4.5 ± 0.4 |
+
 Looking ahead makes it stronger still. With 32 imagined deals per move it beats the plain network in 11 of the 12 modes,
 is level in 1v1 Block, and is clearly ahead of Expert in all 12. In the browser, Master beat Shark by 2.3 ± 0.6 points
-per deal in 1v1 (240 deals).
+per deal in 1v1 (240 deals). With four ends in Fives, 32 imagined deals per move were worth 4.3 ± 1.0 points per deal
+against the plain network in 1v1 (240 deals).
 
 | Level | How it plays |
 |---|---|
@@ -92,7 +107,8 @@ The published network took 400 million decisions, about 88 minutes of training o
 ## How it works
 
 - **Engine** (`domino/env.py`): thousands of tables at once on the graphics card. The browser has its own version
-  (`web/js/engine.js`), and tests replay recorded Python games in it move by move.
+  (`web/js/engine.js`), and tests replay recorded Python games in it move by move. Only the browser has the four-ended
+  chain, laid out in `web/js/layout.js`.
 - **Training** (`domino/ppo.py`): PPO, with one network playing every seat against itself. Each seat learns only from its
   own decisions.
 - **Network** (`domino/model.py`): three residual layers of 384 units. It scores the 56 possible moves, partly by the
