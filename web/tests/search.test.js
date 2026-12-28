@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Round } from '../js/engine.js';
-import { TILES } from '../js/tiles.js';
-import { imagineDeal, lookahead } from '../js/players.js';
+import { Round, shuffledDeck } from '../js/engine.js';
+import { TILES, REWARD_SCALE, endOf, tileOf } from '../js/tiles.js';
+import { legalMask } from '../js/encoder.js';
+import { imagineDeal, lookahead, rookie } from '../js/players.js';
 
 const rng = (seed) => () => {
   seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
@@ -62,4 +63,68 @@ test('adaptive search ends after one world when the deal and continuations are f
   assert.equal(adaptive.worlds, 1);
   assert.equal(adaptive.action, fixed.action);
   assert.equal(adaptive.action, 43);
+  const solved = lookahead(flatNet, v, { ...options, solve: true });
+  assert.equal(solved.action, 43);
+  assert.ok(solved.nodes > 1);
+});
+
+test('solver skips uncertain deals and never consults actual hidden hands', () => {
+  const v = new Round({ table: 0, variant: 0, deck: [...TILES.keys()] }).view();
+  const options = { worlds: 2, budgetMs: Infinity };
+  const old = lookahead(flatNet, v, { ...options, random: rng(3) });
+  const next = lookahead(flatNet, v, { ...options, solve: true, random: rng(3) });
+  assert.deepEqual(old, next);
+});
+
+test('a unique team allocation lets the partner go out, ambiguous ones use rollouts', () => {
+  // Opponents hold 1-1 and 3-3, partner holds 2-2.
+  const hidden = [7, 13, 18], hand = [1, 2];
+  const played = [...TILES.keys()].filter(t => !hidden.includes(t) && !hand.includes(t));
+  const since = Array.from({ length: 4 }, () => new Array(7).fill(28));
+  for (let seat = 1; seat <= 3; seat++) {
+    for (let pip = 1; pip <= 3; pip++) if (pip !== seat) since[seat][pip] = 0;
+  }
+  const v = {
+    variant: 1, table: 3, n: 4, hand, counts: [2, 1, 1, 1], since,
+    playedBy: [played.slice(0, 5), played.slice(5, 11), played.slice(11, 17), played.slice(17)],
+    ends: [0, 0], endDouble: [false, false], nPlayed: 23, boneyard: 0,
+  };
+  const options = { solve: true, worlds: 3, budgetMs: Infinity, random: rng(18) };
+  const best = lookahead(flatNet, v, options);
+  assert.equal(best.action, 4);
+  assert.ok(best.score > 0);
+  since.forEach(row => row.fill(28));
+  assert.equal(lookahead(flatNet, v, options).worlds, 3);
+});
+
+test('duel search matches exhaustive play including passes and Fives scoring', () => {
+  const random = rng(719);
+  let checked = 0;
+  for (let i = 0; i < 1000 && checked < 30; i++) {
+    const r = new Round({ table: 0, variant: i % 2 ? 0 : 2, deck: shuffledDeck(random) });
+    while (!r.over) {
+      const v = r.view(), mask = legalMask(v);
+      if (v.nPlayed >= 22 && !v.boneyard && mask.indexOf(1, mask.indexOf(1) + 1) >= 0) break;
+      const m = rookie(v, random);
+      r.play(tileOf(m), endOf(m));
+    }
+    if (r.over) continue;
+    const me = r.cur, margin = g => g.points[me] - g.points[1 - me];
+    function scores(g) {
+      const values = new Map();
+      for (const t of g.hands[g.cur]) for (const side of g.sides(t)) {
+        const h = Object.assign(Object.create(Round.prototype), structuredClone(g));
+        h.play(t, side);
+        const choose = h.cur === me ? Math.max : Math.min;
+        values.set(t * 2 + side, h.over ? margin(h) : choose(...scores(h).values()));
+      }
+      return values;
+    }
+    const values = scores(r), best = Math.max(...values.values());
+    const result = lookahead(flatNet, r.view(), { solve: true, budgetMs: Infinity });
+    assert.equal(values.get(result.action), best);
+    assert.equal(result.score, (best - margin(r)) / REWARD_SCALE[0]);
+    checked++;
+  }
+  assert.equal(checked, 30);
 });

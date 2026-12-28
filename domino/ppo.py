@@ -19,7 +19,7 @@ from .bots import BOTS, net_policy
 from .env import DominoEnv
 from .evaluate import summary
 from .model import READ_CLASSES, PolicyNet, ValueNet, masked_logits
-from .obs import OBS_DIM, encode, unseen_tiles
+from .obs import OBS_DIM, OFFSETS, encode, unseen_tiles
 from .tiles import MAX_SEATS, NUM_MODES
 
 
@@ -41,6 +41,10 @@ class Config:
     ent_final: float = 0.003
     vf_coef: float = 0.5
     read_coef: float = 0.1
+    opening_weight: float = 1.0
+    actor_coef: float = 1.0  # zero for the distillation-only policy ablation
+    teacher_coef: float = 0.0
+    teacher_dir: str = "web/model"
     max_grad_norm: float = 0.5
     target_kl: float = 0.03
     win_bonus: float = 0.0
@@ -110,6 +114,15 @@ def choice_advantages(adv, legal):
     return centered / (std + 1e-8), count
 
 
+def phase_weights(obs, choice, opening):
+    """Ramp to full weight after two rotations. Preserve total choice weight."""
+    played = obs[:, OFFSETS["played_by"]:OFFSETS["unseen"]].sum(-1)
+    seats = (obs[:, OFFSETS["counts"]:OFFSETS["counts"] + 4] > 0).sum(-1)
+    phase = (played / (2 * seats.clamp_min(1))).clamp(max=1)
+    w = (opening + (1 - opening) * phase) * choice
+    return w * (choice.sum() / w.sum().clamp_min(1e-6))
+
+
 class Trainer:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -124,6 +137,15 @@ class Trainer:
         self.value = ValueNet(**net).to(cfg.device)
         self.avg = PolicyNet(**net).to(cfg.device)
         self.avg.load_state_dict(self.policy.state_dict())
+        self.teacher = None
+        if not 0 < cfg.opening_weight <= 1:
+            raise ValueError("opening_weight must be in (0, 1]")
+        if cfg.teacher_coef < 0 or cfg.actor_coef < 0:
+            raise ValueError("Policy loss coefficients must be nonnegative")
+        if cfg.teacher_coef:
+            from .export import load_export
+            with torch.random.fork_rng(devices=[]):
+                self.teacher = load_export(cfg.teacher_dir).to(cfg.device)
         self.opt = torch.optim.Adam(
             [*self.policy.parameters(), *self.value.parameters()], lr=cfg.lr, eps=1e-5
         )
@@ -157,6 +179,11 @@ class Trainer:
             view = env.view()
             obs = encode(view)
             logits = masked_logits(self.policy(obs)[0], view.legal)
+            if self.teacher is not None:
+                if t == 0:
+                    buf["teacher"] = logits.new_empty(T, B, 56)
+                target = masked_logits(self.teacher(obs)[0], view.legal)
+                buf["teacher"][t] = target.softmax(-1)
             logp = F.log_softmax(logits, -1)
             act = torch.multinomial(logp.exp(), 1).squeeze(-1)
             buf["obs"][t], buf["legal"][t], buf["act"][t] = obs, view.legal, act
@@ -209,7 +236,14 @@ class Trainer:
                     stop = True
                     break
                 a, choices = choice_advantages(adv[mb], legal)
+                if c.opening_weight != 1:
+                    a = a * phase_weights(obs, legal.sum(-1) > 1, c.opening_weight)
                 pi_loss = -torch.min(a * ratio, a * ratio.clamp(1 - c.clip, 1 + c.clip)).sum() / choices
+                if c.actor_coef != 1:
+                    pi_loss = pi_loss * c.actor_coef
+                if self.teacher is not None:
+                    teacher = buf["teacher"].flatten(0, 1)[mb]
+                    pi_loss -= c.teacher_coef * (1 - frac) * (teacher * logp_all).sum() / choices
                 entropy = -(logp_all.exp() * logp_all.masked_fill(~legal, 0)).sum() / choices
                 v_loss = F.mse_loss(value, ret[mb])
                 targets = label[mb].flatten()
