@@ -191,7 +191,41 @@ function payoff(r) {
 }
 
 /** How the strongest level searches: up to this many imagined deals, fewer once the choice is clear. */
-export const MASTER = { worlds: 1536, budgetMs: 1200, adaptive: true };
+export const MASTER = { worlds: 1536, budgetMs: 1200, adaptive: true, solve: true };
+
+// Only enter with a single feasible allocation and an empty stock. The root
+// seat is zero, so even seats maximize in both duels and team games.
+function solveEnding(root, preferred, deadline) {
+  let nodes = 0, action = preferred;
+  function visit(r, alpha, beta) {
+    if (++nodes > 30000 || (nodes % 64 === 0 && performance.now() >= deadline)) return NaN;
+    if (r.over) return payoff(r);
+    const max = r.cur % 2 === 0;
+    let best = max ? -Infinity : Infinity;
+    const legal = legalMask(r.view());
+    // Search the policy choice first to retain it on ties.
+    for (let i = r === root ? -1 : 0; i < legal.length; i++) {
+      if ((i >= 0 && !legal[i]) || (r === root && i === preferred)) continue;
+      const m = i < 0 ? preferred : i;
+      const child = Object.assign(Object.create(Round.prototype), r);
+      for (const key of ['hands', 'since', 'playedBy']) child[key] = r[key].map(row => row.slice());
+      child.points = r.points.slice();
+      child.play(tileOf(m), endOf(m));
+      const score = visit(child, alpha, beta);
+      if (!Number.isFinite(score)) return NaN;
+      if (max ? score > best : score < best) {
+        best = score;
+        if (r === root) action = m;
+      }
+      if (max) alpha = Math.max(alpha, best);
+      else beta = Math.min(beta, best);
+      if (alpha >= beta) break;
+    }
+    return best;
+  }
+  const score = visit(root, -Infinity, Infinity);
+  return Number.isFinite(score) ? { action, score, nodes } : null;
+}
 
 /**
  * Lookahead: imagine plausible deals, play every candidate move out with the policy, keep
@@ -199,7 +233,7 @@ export const MASTER = { worlds: 1536, budgetMs: 1200, adaptive: true };
  * moves that have fallen clearly behind are dropped and the time goes to the close ones.
  */
 export function lookahead(net, v, {
-  worlds = 48, budgetMs = 1200, prior = 0.15, random = Math.random, adaptive = false,
+  worlds = 48, budgetMs = 1200, prior = 0.15, random = Math.random, adaptive = false, solve = false,
 } = {}) {
   const t0 = performance.now();
   const base = consult(net, v);
@@ -208,6 +242,11 @@ export function lookahead(net, v, {
   for (let i = 0; i < size; i++) if (base.legal[i]) moves.push(i);
   if (moves.length < 2 || worlds < 1) return { ...base, worlds: 0 };
   const { sampleDeal, unique } = dealer(v, base.read), x = new Float32Array(286);
+  if (solve && unique && !v.boneyard && (v.n === 2 || v.table === TEAMS) && v.nPlayed >= 16 && budgetMs > 0) {
+    const root = imaginedRound(v, sampleDeal(() => 0.5), []);
+    const result = solveEnding(root, base.action, t0 + budgetMs / 2);
+    if (result) return { ...base, ...result, worlds: 1 };
+  }
   const total = new Float64Array(size), value = new Float64Array(size), q = new Float64Array(size);
   const squaredGap = adaptive ? new Float64Array(size * size) : null;
   const bias = Float64Array.from(base.probs, (p) => prior * Math.max(-10, Math.log(p + 1e-9)) / 3);

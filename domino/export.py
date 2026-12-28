@@ -7,6 +7,26 @@ import torch
 
 from .evaluate import load_policy
 from .obs import LAYOUT
+from .model import PolicyNet
+
+
+def load_export(folder):
+    """Recover a frozen policy from the browser's two files."""
+    with open(os.path.join(folder, "policy.json")) as f:
+        meta = json.load(f)
+    if meta["dtype"] != "float16" or list(map(tuple, meta["layout"])) != LAYOUT:
+        raise ValueError("Incompatible browser policy")
+    with open(os.path.join(folder, "policy.bin"), "rb") as f:
+        data = bytearray(f.read())
+    net = PolicyNet(meta["hidden"], meta["blocks"])
+    state = {}
+    for t in meta["tensors"]:
+        shape = torch.Size(t["shape"])
+        state[t["name"]] = torch.frombuffer(
+            data, dtype=torch.float16, count=shape.numel(), offset=t["offset"]
+        ).reshape(shape)
+    net.load_state_dict(state)
+    return net.requires_grad_(False).eval()
 
 
 def export(ckpt, out):

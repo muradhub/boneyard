@@ -104,6 +104,9 @@ bash scripts/test.sh                                                            
 The published network took 400 million decisions, about 88 minutes of training on a free Colab T4.
 [`notebooks/train_colab.ipynb`](notebooks/train_colab.ipynb) does the same steps in Colab.
 
+The [short training study](docs/signal-study.md) compares equal decision budgets at two model sizes
+and measures the browser's endgame search against the original Master.
+
 ## How it works
 
 - **Engine** (`domino/env.py`): thousands of tables at once on the graphics card. The browser has its own version
@@ -113,8 +116,9 @@ The published network took 400 million decisions, about 88 minutes of training o
   own decisions.
 - **Network** (`domino/model.py`): three residual layers of 384 units. It scores the 56 possible moves, partly by the
   board each would leave behind, and guesses who holds every unseen tile.
-- **Master** (`web/js/players.js`): deals the unseen tiles according to those guesses and all known passes, then plays
-  every candidate move out with the network.
+- **Master** (`web/js/players.js`) samples possible hands consistent with public information and plays out
+  candidate moves with the network. In small duel and team endings where only one deal is possible and
+  the stock is empty, it tries to solve the remaining game exactly.
 - **Table** (`web/js/table3d.js`): three.js on its own thread. It draws only when something changed, to stay smooth on
   integrated graphics. In a browser without graphics acceleration, `web/js/soft.js` lights the table top once and
   paints the tiles over it in 2D, about 40 times faster than drawing all of it in 3D on the processor.
